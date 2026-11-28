@@ -33,6 +33,31 @@ private sealed interface CorosSyncWorkItem {
         override val fileKey = "sport:$fileType:$fileId"
     }
 
+    /**
+     * A cmd 186 "record" entry (any reply tag other than 88, including 89) whose own
+     * `SynRecordInfo` already hands over a complete `SynBlockHeader` — unlike [Sport], there is no
+     * `DeviceFileInfo` at all, so [header] both seeds the very first 124 request (as a
+     * [CorosBlockRequestCodec.RequestVariant.Header], not [CorosBlockRequestCodec.RequestVariant.File])
+     * and anchors [fileKey]'s dedupe identity.
+     *
+     * [V] DeepSeek re-read of `uc/f1.java:1443-1456`/`vc/h.java:122-183`/`SyncParamKt.java:51-54`
+     * (`scratchpad/record_entry_identity.log`, Q1, asked specifically because an earlier pass had
+     * only guessed `block_header.file_index`/`block_id` as plausible candidates): the vendor's own
+     * cross-sync "same item" identity for a non-tag-89 record is `start_utc + sport_type +
+     * random_flag + device_type + device_id` (`SyncParamKt.getSportName`) plus the block `index` —
+     * **not** `file_index` (tag-89-only, part of a filename, never used for an ordinary record) or
+     * `block_id` (a version/progress counter bumped as a record advances, never an item id — zero
+     * non-generated-code call sites use it as one). [fileKey] reuses that five-field tuple, applied
+     * uniformly to every tag including 89 for simplicity (v1 does not replicate tag 89's own,
+     * slightly different filename-based vendor cache), so a record entry can never collide with a
+     * tag-88 sport file's own `fileId`-keyed identity.
+     */
+    data class SportRecord(val tag: Int, val header: SynBlockHeader) : CorosSyncWorkItem {
+        override val dataIndex = tag
+        override val fileKey =
+            "record:$tag:${header.start_utc}:${header.sport_type}:${header.random_flag}:${header.device_type}:${header.device_id}"
+    }
+
     data object Daily : CorosSyncWorkItem {
         override val dataIndex = DAILY_DATA_INDEX
         override val fileKey = "daily"
@@ -47,12 +72,7 @@ private sealed interface CorosSyncWorkItem {
          * (`SynFileInfo`) entry's `file_id_arr` elements each become their own transfer, all sharing
          * `data_index = 88`, distinguished from one another only by the `DeviceFileInfo` (`file_type`,
          * `file_id`) trailer on the 124 request / 125 ack, never by `data_index` itself. There is no
-         * `new uc.f1(0)` anywhere in the recovered sources. v1 only ever lists `SynFileType.SPORT`
-         * (tag 88, `file_type == 0`) entries as work items ([queryAndListSportFiles]); any other cmd
-         * 186 entry tag (e.g. 89 or a record entry) would need its *own* tag as `data_index` and a
-         * `SynBlockHeader`-only identity instead of a `DeviceFileInfo` — [CorosBlockTransfer] already
-         * supports that shape generically, but nothing here constructs a work item for it (brief item
-         * 2b: "voice/sysinfo/syslog skipped").
+         * `new uc.f1(0)` anywhere in the recovered sources.
          */
         const val SPORT_DATA_INDEX = 88
 
@@ -63,8 +83,10 @@ private sealed interface CorosSyncWorkItem {
 
 /**
  * The sync engine `CorosSession.sync()` delegates to once [CorosHoldBackFlag.HISTORY_SYNC_ENABLED]
- * is on (task brief item 2): cmd 186 header query for sport files, cmd 124/125 block transfer per
- * file via [CorosBlockTransfer], daily (index 5) fetched directly with no header query (§1.9), and
+ * is on (task brief item 2): cmd 186 header query for sport files — both tag-88 `SynFileInfo` files
+ * and any other-tag `SynRecordInfo` record whose own header says `file_type == SPORT`
+ * (`scratchpad/sport_index_ack.log` Q1) — cmd 124/125 block transfer per file via
+ * [CorosBlockTransfer], daily (index 5) fetched directly with no header query (§1.9), and
  * incremental-sync state persisted through [credentials]/[credentialWriter] — the same per-device
  * store [CorosSession] already uses for the bind user id (see its own KDoc for why this, not a new
  * `core:ble` addition, is the "smallest addition").
@@ -75,9 +97,18 @@ private sealed interface CorosSyncWorkItem {
  * §1.3) — [CredentialReader]/[CredentialWriter] expose no "list every stored key" operation, so one
  * blob covering every sport file index is the only way to track "which files have a resume header"
  * without a `core:ble` change. A sport file whose index is in [completedFileIds] is never
- * re-requested at all (Garmin-style whole-file dedup, `GarminFileSync`'s own KDoc) — this driver
+ * re-requested at all (Garmin-style whole-file dedup, `GarminFileSync`'s own KDoc); a record entry
+ * gets the same whole-item dedup through a *separate* string-keyed set ([completedRecordKeys]) so
+ * the two can never collide, but — unlike a tag-88 sport file — never gets a persisted per-entry
+ * resume header at all: DeepSeek's own re-read (`scratchpad/record_entry_identity.log`, "practical
+ * implication") shows the vendor's per-tag incremental-header cache slot really is keyed by the bare
+ * `dataIndex`/tag alone, which for tag 88 would collide every sport file into one slot — the same
+ * open question this file's own `SPORT_DATA_INDEX` KDoc already flagged, now with stronger evidence;
+ * replicating it for record entries too is out of scope for this change, so v1 instead sends a
+ * record entry's cmd-186-supplied header unmodified on the first request and otherwise behaves like
+ * a from-scratch download every sync (safe, just not maximally bandwidth-efficient — this driver
  * never re-derives "already fully synced" purely from the watch's own `block_exsit` signal the way
- * the vendor app does, which is a deliberate simplification (see the final report).
+ * the vendor app does either, a deliberate simplification already noted in the final report).
  *
  * `ForceOverrideMark` round-trips through the same blob (so a future "force a full re-sync" feature
  * has somewhere to persist its marks) but nothing in v1 ever sets one — out of scope, see brief item
@@ -93,27 +124,43 @@ internal class CorosFileSync(
     suspend fun sync(request: SyncRequest, sink: HealthRecordSink, progress: SyncProgress): Int {
         progress.report(0f, "Đang kiểm tra dữ liệu trên đồng hồ...")
         var lastSyncHeader = loadLastSyncHeader()
-        val completed = loadCompletedSportFileIds().toMutableSet()
+        val completedSport = loadCompletedSportFileIds().toMutableSet()
+        val completedRecords = loadCompletedRecordKeys().toMutableSet()
 
-        val sportFileIds = queryAndListSportFiles(lastSyncHeader)
+        val (sportFileIds, sportRecordHeaders) = queryWorkItemSources(lastSyncHeader)
         progress.report(DIRECTORY_SHARE, "Đang kiểm tra dữ liệu trên đồng hồ...")
 
-        val workItems: List<CorosSyncWorkItem> = sportFileIds.map { CorosSyncWorkItem.Sport(SPORT_FILE_TYPE, it) } + CorosSyncWorkItem.Daily
+        val workItems: List<CorosSyncWorkItem> =
+            sportFileIds.map { CorosSyncWorkItem.Sport(SPORT_FILE_TYPE, it) } +
+                sportRecordHeaders.map { (tag, header) -> CorosSyncWorkItem.SportRecord(tag, header) } +
+                CorosSyncWorkItem.Daily
         var delivered = 0
         workItems.forEachIndexed { index, item ->
             progress.report(
                 DIRECTORY_SHARE + (1f - DIRECTORY_SHARE) * index / workItems.size,
                 "Đang tải dữ liệu từ đồng hồ (${index + 1}/${workItems.size})...",
             )
-            if (item is CorosSyncWorkItem.Sport && item.fileId in completed) return@forEachIndexed
+            val alreadySynced = when (item) {
+                is CorosSyncWorkItem.Sport -> item.fileId in completedSport
+                is CorosSyncWorkItem.SportRecord -> item.fileKey in completedRecords
+                CorosSyncWorkItem.Daily -> false
+            }
+            if (alreadySynced) return@forEachIndexed
             try {
                 val outcome = downloadOne(item)
                 delivered += deliver(item, outcome.bytes, sink)
-                if (item is CorosSyncWorkItem.Sport) {
-                    completed += item.fileId
-                    saveCompletedSportFileIds(completed)
-                    lastSyncHeader = withUpdatedHeader(lastSyncHeader, item.fileId, outcome.lastHeader)
-                    saveLastSyncHeader(lastSyncHeader)
+                when (item) {
+                    is CorosSyncWorkItem.Sport -> {
+                        completedSport += item.fileId
+                        saveCompletedSportFileIds(completedSport)
+                        lastSyncHeader = withUpdatedHeader(lastSyncHeader, item.fileId, outcome.lastHeader)
+                        saveLastSyncHeader(lastSyncHeader)
+                    }
+                    is CorosSyncWorkItem.SportRecord -> {
+                        completedRecords += item.fileKey
+                        saveCompletedRecordKeys(completedRecords)
+                    }
+                    CorosSyncWorkItem.Daily -> Unit
                 }
             } catch (e: CorosBlockTransferException) {
                 Log.w(TAG, "Sync of ${item.fileKey} failed: ${e.message}")
@@ -128,7 +175,8 @@ internal class CorosFileSync(
         return delivered
     }
 
-    private suspend fun queryAndListSportFiles(lastSyncHeader: LastSyncHeader): List<Int> {
+    /** @return `(tag-88 sport file ids, sport-type record (tag, header) pairs)` discovered by the cmd 186 query. */
+    private suspend fun queryWorkItemSources(lastSyncHeader: LastSyncHeader): Pair<List<Int>, List<Pair<Int, SynBlockHeader>>> {
         val storedHeaderSlots = lastSyncHeader.block_headers.mapValues { it.value.encode() }
             // [I]: the cmd 186 request's per-entry key is a single byte; a real fileId may exceed
             // that range. TODO(coros-protocol): confirm against a real watch whether fileId truncation
@@ -139,19 +187,24 @@ internal class CorosFileSync(
             val reply = channel.request(CMD_HEADER_QUERY, payload, timeoutMs = HEADER_QUERY_TIMEOUT_MS)
             val response = CorosSyncHeaderQuery.parseResponse(reply)
             if (response.warnings.isNotEmpty()) Log.w(TAG, "cmd 186 response warnings: ${response.warnings}")
-            CorosSyncHeaderQuery.sportFileIds(response).filter { (fileType, _) -> fileType == SPORT_FILE_TYPE }.map { it.second }
+            val sportFileIds = CorosSyncHeaderQuery.sportFileIds(response).filter { (fileType, _) -> fileType == SPORT_FILE_TYPE }.map { it.second }
+            sportFileIds to CorosSyncHeaderQuery.sportRecordEntries(response)
         } catch (e: WearableProtocolException) {
             Log.w(TAG, "cmd 186 header query failed (${e.message}); sport files skipped this sync")
-            emptyList()
+            emptyList<Int>() to emptyList()
         } catch (e: GattException) {
             Log.w(TAG, "cmd 186 header query failed (${e.message}); sport files skipped this sync")
-            emptyList()
+            emptyList<Int>() to emptyList()
         }
     }
 
     private suspend fun downloadOne(item: CorosSyncWorkItem): CorosBlockTransfer.DownloadOutcome {
         val initialVariant = when (item) {
             is CorosSyncWorkItem.Sport -> CorosBlockRequestCodec.RequestVariant.File(item.fileType, item.fileId)
+            // The cmd 186 reply already handed over a complete header for this entry — sent
+            // unmodified (this driver computes no `block_exsit` verdict of its own to rewrite it
+            // with, unlike the vendor app; see this class's own KDoc).
+            is CorosSyncWorkItem.SportRecord -> CorosBlockRequestCodec.RequestVariant.Header(item.header.encode())
             CorosSyncWorkItem.Daily -> CorosBlockRequestCodec.RequestVariant.None
         }
         return blockTransfer.download(item.fileKey, item.dataIndex, CorosSyncMode.AUTO_BACKGROUND, initialVariant)
@@ -160,7 +213,10 @@ internal class CorosFileSync(
     private suspend fun deliver(item: CorosSyncWorkItem, bytes: ByteArray, sink: HealthRecordSink): Int {
         val now = clock.instant()
         return when (item) {
-            is CorosSyncWorkItem.Sport -> {
+            // A record-entry sport activity is the same W4/block-191 file format as a tag-88 one
+            // (brief item 2f's decoder makes no assumption about which cmd 186 shape produced the
+            // bytes), so both go through the identical decode-and-store path.
+            is CorosSyncWorkItem.Sport, is CorosSyncWorkItem.SportRecord -> {
                 val decoded = CorosSportFileDecoder.decode(bytes)
                 if (decoded.warnings.isNotEmpty()) Log.w(TAG, "Sport file ${item.fileKey} decode warnings: ${decoded.warnings}")
                 sink.onRecords(listOf(HealthRecord.RawPayload(WearableVendor.COROS, SPORT_RAW_KIND, now, bytes)) + decoded.records)
@@ -213,6 +269,21 @@ internal class CorosFileSync(
         credentialWriter.put(KEY_COMPLETED_SPORT_IDS, writer.toByteArray())
     }
 
+    /**
+     * A record entry's [CorosSyncWorkItem.SportRecord.fileKey] is already a self-delimiting string
+     * (never containing a newline), unlike [KEY_COMPLETED_SPORT_IDS]'s fixed-width int encoding — a
+     * newline-joined UTF-8 blob keeps this independent of (and so never colliding with) the sport
+     * file id set, a *separate* credential key entirely, per this class's own KDoc.
+     */
+    private suspend fun loadCompletedRecordKeys(): Set<String> {
+        val bytes = credentials.get(KEY_COMPLETED_RECORD_KEYS) ?: return emptySet()
+        return bytes.toString(Charsets.UTF_8).split('\n').filterTo(mutableSetOf()) { it.isNotEmpty() }
+    }
+
+    private suspend fun saveCompletedRecordKeys(keys: Set<String>) {
+        credentialWriter.put(KEY_COMPLETED_RECORD_KEYS, keys.joinToString("\n").toByteArray(Charsets.UTF_8))
+    }
+
     companion object {
         private const val TAG = "CorosFileSync"
         private const val CMD_HEADER_QUERY = 186
@@ -229,5 +300,6 @@ internal class CorosFileSync(
 
         const val KEY_LAST_SYNC_HEADER = "coros.sync.last_header"
         const val KEY_COMPLETED_SPORT_IDS = "coros.sync.completed_sport_ids"
+        const val KEY_COMPLETED_RECORD_KEYS = "coros.sync.completed_record_keys"
     }
 }

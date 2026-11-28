@@ -3,18 +3,22 @@ package com.unified.health.driver.coros.codec.sync
 import com.unified.health.core.ble.protocol.ByteReader
 import com.unified.health.core.ble.protocol.ByteWriter
 import com.unified.health.core.ble.protocol.MalformedPayloadException
+import com.unified.health.driver.coros.proto.SynBlockHeader
 import com.unified.health.driver.coros.proto.SynFileInfo
+import com.unified.health.driver.coros.proto.SynFileType
 import com.unified.health.driver.coros.proto.SynRecordInfo
 import java.io.IOException
 
 /**
  * cmd 186 (0xBA) sync-header query (`B_sync_dataformats.md` §1.2 [V] `J:.../version2/l0.java:192-228`,
  * `J:uc/z0.java:24-89`). v1 always requests the vendor's own default file types `{0, 2, 3}` (brief
- * item 2b); the response's tag-88 `SynFileInfo.file_id_arr` is the only part this driver acts on —
- * sport files are discovered this way (their cmd 124/125 `data_index` is the entry's own tag, `88`,
- * not `file_type`/`file_id` — see [com.unified.health.driver.coros.CorosFileSync.SPORT_DATA_INDEX]'s
- * KDoc), daily (index 5) never goes through this query at all (§1.9) and voice/sysinfo/syslog entries
- * (types 1/2/3/4) are parsed but ignored (out of v1 scope).
+ * item 2b). Two shapes carry sport data: a tag-88 `SynFileInfo.file_id_arr` ([sportFileIds], their
+ * cmd 124/125 `data_index` is the entry's own tag, `88`, not `file_type`/`file_id` — see
+ * [com.unified.health.driver.coros.CorosFileSync.SPORT_DATA_INDEX]'s KDoc) and any other-tag entry
+ * (including 89) whose `SynRecordInfo.block_header.file_type` is `SPORT` ([sportRecordEntries],
+ * `data_index` = that entry's own tag — `scratchpad/sport_index_ack.log` Q1). Daily (index 5) never
+ * goes through this query at all (§1.9); a non-sport record entry (voice note, sysinfo, syslog) is
+ * parsed but ignored, same as before.
  */
 internal object CorosSyncHeaderQuery {
 
@@ -121,6 +125,23 @@ internal object CorosSyncHeaderQuery {
     fun sportFileIds(response: Response): List<Pair<Int, Int>> =
         response.entries.filterIsInstance<Entry.FileInfo>()
             .flatMap { entry -> entry.info.file_id_arr.map { entry.info.file_type to it } }
+
+    /**
+     * Every `(tag, SynBlockHeader)` record entry — any reply tag other than 88, including 89 —
+     * whose own `block_header.file_type` is `SPORT` (`scratchpad/sport_index_ack.log` Q1: "tag 89 →
+     * `SyncParam(89, SynRecordInfo)`... any other tag t → `SyncParam(t, SynRecordInfo)`", both
+     * synced by the vendor app; [com.unified.health.driver.coros.CorosFileSync] is the only caller
+     * that decides which `file_type`s besides `SPORT` to skip). An entry with no `block_header` at
+     * all cannot be classified (there is nothing to read `file_type` from) and is excluded — the
+     * returned header is therefore always non-null, unlike [SynRecordInfo.block_header] itself.
+     */
+    fun sportRecordEntries(response: Response): List<Pair<Int, SynBlockHeader>> =
+        response.entries.filterIsInstance<Entry.RecordInfo>()
+            .mapNotNull { entry ->
+                entry.info.block_header
+                    ?.takeIf { it.file_type == SynFileType.SYN_FILE_TYPE_SPORT.value }
+                    ?.let { entry.tag to it }
+            }
 
     private const val MIN_RESPONSE_SIZE = 4
 }

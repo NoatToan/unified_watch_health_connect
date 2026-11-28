@@ -19,6 +19,7 @@ import com.unified.health.driver.coros.proto.FieldValueType
 import com.unified.health.driver.coros.proto.SportItemPb
 import com.unified.health.driver.coros.proto.SportSummaryPb
 import com.unified.health.driver.coros.proto.SynBlockHeader
+import com.unified.health.driver.coros.proto.SynFileType
 import com.unified.health.driver.coros.testing.FakeCorosWatch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -118,6 +119,80 @@ class CorosFileSyncTest {
         assertTrue(sink.records.any { it is HealthRecord.HeartRate })
         assertTrue("decoded records from both files must count towards delivered", delivered >= 2)
         assertEquals(1f, reported.last())
+        session.close()
+    }
+
+    /** A `SynBlockHeader` with `file_type = SPORT`, otherwise distinguishable by its identity fields. */
+    private fun sportRecordHeader(startUtc: Int, sportType: Int = 1, deviceId: Int = 5) = SynBlockHeader(
+        file_type = SynFileType.SYN_FILE_TYPE_SPORT.value,
+        start_utc = startUtc,
+        sport_type = sportType,
+        random_flag = 0,
+        device_type = 1,
+        device_id = deviceId,
+    )
+
+    /**
+     * `scratchpad/sport_index_ack.log` (Q1): a non-tag-88 cmd 186 entry whose own
+     * `SynRecordInfo.block_header.file_type == SPORT` is a *second* shape sport data can arrive in —
+     * the vendor app syncs both `m0.g()` (file params) and `m0.h()` (record params) lists.
+     */
+    @Test
+    fun `a full sync lists one sport file as tag 88 and another as a sport-type record entry (tag 3), decoding both`() = runTest {
+        val tag88Bytes = sportFileBytes()
+        val recordBytes = sportFileBytes()
+        val watch = FakeCorosWatch().apply {
+            blockSize = 256 // both files fit in a single block each.
+            addSportFile(fileId = 9, bytes = tag88Bytes)
+            addSportRecordEntry(tag = 3, header = sportRecordHeader(startUtc = 1_700_000_500), bytes = recordBytes)
+        }
+        val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
+        val sink = RecordingSink()
+
+        val delivered = session.sync(SyncRequest(since = null), sink) { _, _ -> }
+
+        assertEquals(2, sink.records.filterIsInstance<HealthRecord.RawPayload>().count { it.kind == "coros.sport" })
+        assertEquals(2, sink.records.filterIsInstance<HealthRecord.Workout>().size)
+        assertTrue(delivered >= 2)
+        // The record entry's requests must carry data_index 3 (its own tag) — never 0, never 88.
+        assertTrue(watch.sent(FakeCorosWatch.CMD_BLOCK_REQUEST).any { ByteReader(it).u8() == 3 })
+        session.close()
+    }
+
+    @Test
+    fun `a tag-89 sport-type record entry is synced the same way as any other record tag`() = runTest {
+        val bytes = sportFileBytes()
+        val watch = FakeCorosWatch().apply {
+            blockSize = 256
+            addSportRecordEntry(tag = 89, header = sportRecordHeader(startUtc = 1_700_000_600), bytes = bytes)
+        }
+        val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
+        val sink = RecordingSink()
+
+        val delivered = session.sync(SyncRequest(since = null), sink) { _, _ -> }
+
+        assertTrue(sink.records.filterIsInstance<HealthRecord.Workout>().isNotEmpty())
+        assertTrue(delivered >= 1)
+        assertTrue(watch.sent(FakeCorosWatch.CMD_BLOCK_REQUEST).any { ByteReader(it).u8() == 89 })
+        session.close()
+    }
+
+    @Test
+    fun `a non-sport record entry (file_type SYSINFO) is skipped, never sending a cmd 124 for its tag`() = runTest {
+        val watch = FakeCorosWatch().apply {
+            addNonSportRecordEntry(tag = 3, fileType = SynFileType.SYN_FILE_TYPE_SYSINFO_RECORD.value)
+        }
+        val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
+        val sink = RecordingSink()
+
+        val delivered = session.sync(SyncRequest(since = null), sink) { _, _ -> }
+
+        assertEquals(0, delivered)
+        assertFalse(sink.records.any { it is HealthRecord.RawPayload && it.kind == "coros.sport" })
+        assertTrue(
+            "a non-sport record entry must never trigger a cmd 124 for its tag",
+            watch.sent(FakeCorosWatch.CMD_BLOCK_REQUEST).none { ByteReader(it).u8() == 3 },
+        )
         session.close()
     }
 

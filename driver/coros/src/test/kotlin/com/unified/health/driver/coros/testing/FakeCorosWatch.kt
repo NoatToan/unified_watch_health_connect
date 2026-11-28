@@ -26,6 +26,8 @@ import com.unified.health.driver.coros.proto.SlaveNotify
 import com.unified.health.driver.coros.proto.SlaveNotifyCmd
 import com.unified.health.driver.coros.proto.SynBlockHeader
 import com.unified.health.driver.coros.proto.SynFileInfo
+import com.unified.health.driver.coros.proto.SynFileType
+import com.unified.health.driver.coros.proto.SynRecordInfo
 
 /**
  * Scripted COROS V2 watch on top of [FakeGattClient]. It decodes what the driver writes with the
@@ -92,14 +94,21 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
     private val sportFiles = mutableMapOf<Int, ByteArray>()
 
     /**
-     * Complete file bytes served over 124/125 for a non-tag-88 cmd 186 entry (a record, `scratchpad/sport_index_ack.log`'s
-     * "any other tag" case), keyed by `data_index` itself — unlike [sportFiles], there is no separate
-     * file id: a record entry's `data_index` *is* its whole identity, resolved purely by a
-     * `SynBlockHeader` once one exists, never a `DeviceFileInfo`. [CorosFileSync] never constructs a
-     * work item for one of these in v1 (voice/sysinfo/syslog are out of scope); [addRecordEntry]
-     * exists only so [CorosBlockTransfer] can be tested against this shape directly.
+     * Complete file bytes served over 124/125 for a non-tag-88 cmd 186 entry (a record,
+     * `scratchpad/sport_index_ack.log`'s "any other tag" case), keyed by `data_index` itself —
+     * unlike [sportFiles], there is no separate file id: a record entry's `data_index` *is* its
+     * whole identity, resolved purely by a `SynBlockHeader` once one exists, never a
+     * `DeviceFileInfo`. Populated by [addRecordEntry] (bare, for [CorosBlockTransfer]-level tests)
+     * or [addSportRecordEntry] (also advertised on the next cmd 186 reply, for [CorosFileSync]-level
+     * tests).
      */
     private val recordEntries = mutableMapOf<Int, ByteArray>()
+
+    /** One cmd 186 "record" (non-tag-88) entry to advertise on the next header query reply. */
+    private data class RecordEntryAdvert(val tag: Int, val header: SynBlockHeader)
+
+    /** Record entries (any tag other than 88) reported on the next cmd 186 reply; empty = none. */
+    private var recordEntryAdverts: List<RecordEntryAdvert> = emptyList()
 
     /** Served on data index 5 (daily); no header query precedes it (§1.9). */
     var dailyBytes: ByteArray = ByteArray(0)
@@ -152,6 +161,28 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
         recordEntries[dataIndex] = bytes
     }
 
+    /**
+     * Advertises a `file_type = SPORT` record entry (any tag other than 88, e.g. 89 or a plain
+     * record tag like 3) on the next cmd 186 reply as a `SynRecordInfo` carrying [header] whole, and
+     * registers [bytes] to serve for it — [CorosFileSync] should build a work item for this and
+     * download it exactly like a tag-88 file (`scratchpad/sport_index_ack.log` Q1).
+     */
+    fun addSportRecordEntry(tag: Int, header: SynBlockHeader, bytes: ByteArray) {
+        require(header.file_type == SynFileType.SYN_FILE_TYPE_SPORT.value) { "header.file_type must be SPORT (0), was ${header.file_type}" }
+        recordEntryAdverts = recordEntryAdverts + RecordEntryAdvert(tag, header)
+        addRecordEntry(tag, bytes)
+    }
+
+    /**
+     * Advertises a non-sport record entry (e.g. `file_type = SYSINFO_RECORD`) on the next cmd 186
+     * reply, with no backing bytes at all — [CorosFileSync] must skip it without ever sending a cmd
+     * 124/125 for this tag.
+     */
+    fun addNonSportRecordEntry(tag: Int, fileType: Int) {
+        require(fileType != SynFileType.SYN_FILE_TYPE_SPORT.value) { "fileType must not be SPORT (0) for a non-sport entry" }
+        recordEntryAdverts = recordEntryAdverts + RecordEntryAdvert(tag, SynBlockHeader(file_type = fileType))
+    }
+
     // `applyBindExemption = false`: this reassembler parses what the *phone* wrote (a bind
     // *request*), not the bind *response* A2 §3.2 documents the exemption for — see its KDoc.
     private val reassembler = CorosFrameReassembler(applyBindExemption = false)
@@ -189,13 +220,20 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
 
     private fun onHeaderQuery(payload: ByteArray) {
         headerQueriesSeen += parseStoredHeaders(payload)
-        val writer = ByteWriter().u8(1).u8(2) // status ok, magic
-        if (sportFileIds.isEmpty()) {
-            writer.u8(0).u8(0) // file_count, entry_count
-        } else {
+        // Each entry is `tag(u8) + len(u8) + payload`; a tag-88 SynFileInfo (if any sport files are
+        // registered) always comes first, then one entry per advertised record (any other tag).
+        val entries = mutableListOf<ByteArray>()
+        if (sportFileIds.isNotEmpty()) {
             val fileInfo = SynFileInfo(file_type = SPORT_FILE_TYPE, file_id_arr = sportFileIds).encode()
-            writer.u8(sportFileIds.size).u8(1).u8(DATA_INDEX_SPORT_FILE).u8(fileInfo.size).bytes(fileInfo)
+            entries += ByteWriter(2 + fileInfo.size).u8(DATA_INDEX_SPORT_FILE).u8(fileInfo.size).bytes(fileInfo).toByteArray()
         }
+        recordEntryAdverts.forEach { advert ->
+            val recordInfo = SynRecordInfo(block_header = advert.header).encode()
+            entries += ByteWriter(2 + recordInfo.size).u8(advert.tag).u8(recordInfo.size).bytes(recordInfo).toByteArray()
+        }
+        val writer = ByteWriter().u8(1).u8(2) // status ok, magic
+        writer.u8(sportFileIds.size + recordEntryAdverts.size).u8(entries.size) // file_count, entry_count
+        entries.forEach { writer.bytes(it) }
         reply(CMD_HEADER_QUERY, writer.toByteArray())
     }
 
