@@ -74,22 +74,39 @@ on per slice after a byte-for-byte check against a real watch or HCI capture.
 - Verify: `export JAVA_HOME=/opt/homebrew/opt/openjdk@21; ./gradlew :<module>:testDebugUnitTest :<module>:lintDebug
   assembleDebug`; confirm the test-result XML. Do not commit; report files, tests, decisions.
 
-## Run state (2026-11-28 21:45) — read this first after a compaction
-Scratchpad: /private/tmp/claude-501/-Users-Apple-Documents-Projects-noattoan-unified-health-app/f19a57c8-c832-4472-892e-4ac7674f1ed6/scratchpad/
-- Branch `coros-ble-sync` (from main 1c05112fb): 0d9a309c8 rules + D-111/D-112; 900c57958 T0 honesty fix (21/21 tests).
-- Running: TN-a (DeepSeek → rea-output/coros/spec/A2_helpers.md, log TN-a.log); TN-b (DeepSeek + Ghidra →
-  spec/C_daily_native.md, log TN-b.log); TD (DeepSeek docs edits + D-113, log TD.log); TP (Sonnet wearable-driver-engineer,
-  brief TP_brief.md).
-- Next steps:
-  1. TD done → review `git diff -- docs/` (protocol doc, brief, evidence fixes, D-113) → commit.
-  2. TP done → review diff, run `:driver:coros-proto:test assembleDebug`, commit.
-  3. TN-a done → dispatch TT (wearable-driver-engineer, brief TT_brief.md); if TP is not merged yet, TT uses a local
-     encoder (the brief covers it).
-  4. TT + TP done → review, checks, commit → write TS brief (sync engine 186/124/125 + JAMCRC/CRC16 + resume +
-     incremental state, sport decoding 128/129/GPS/HR (+191 when C lands), raw daily payload storage + reprocess,
-     hold-back flag: HISTORY_SYNC only in debug) from findings 5–7 and spec B → dispatch.
-  5. TN-b done → write TDD brief (daily decoder + reprocess) → dispatch after TS.
-  6. TS done → TE (e2e-flows): virtual COROS watch + flows.
-  7. Every track: review diff, rerun checks, commit on coros-ble-sync. Merge to main only when the user asks.
-- User (2026-11-28): build everything first; the user verifies on a real watch at the end (GO gate). Do not ask
-  about hardware again. Whenever a detail is unclear, ask DeepSeek a specific question — never guess.
+## Status (2026-11-29)
+All v1 tracks are implemented on branch `coros-ble-sync` (not merged to main):
+- 900c57958 production honesty fix; 3fe2ac855 `:driver:coros-proto` (Wire 7.2.2, D-114); 44e455416 daily decoder (D-115);
+  90e341358 V2 transport, bind, time sync, device profile, live HR (D-116); ad5d5c966 sync engine + sport/daily decoding
+  + hold-back flag; 47843bb23 sport data index = cmd 186 entry tag + full cmd 125 acks; 52ba0be50 sport record entries
+  (D-117); adc5679b3 COROS virtual watch + `CorosWatchE2ETest` (D-1217); docs commits 0d9a309c8, 230dc1b61, 36faae0f6.
+- Tests: `:driver:coros` 280 unit tests, `:driver:coros-proto` 29, lint clean; `CorosWatchE2ETest` 11/11 on the
+  telemax_e2e emulator against the virtual watch (decoded workout "Running, 32 min, 5.20 km, 410 kcal, 142 bpm").
+- Hold-back flag (D-112): `HISTORY_SYNC` and history sync are on in debug builds only. The debug APK is the build to
+  verify with; release stays honest (battery, live HR, device info) until the checks below pass.
+
+## Real-watch verification checklist (in order)
+1. Install the debug APK. Unbind the watch in the COROS app (or reset it). Pair from Devices: expect name-based
+   recognition, no OS pairing prompt (bond = false), bind SUCCESS. With a watch still bound to the COROS app, expect
+   the Vietnamese "unbind in the COROS app or reset the watch" message.
+2. After connect: watch time and time zone correct (cmd 140); battery shown (cmd 8 byte 3 / 0x2A19); model and
+   firmware from Device Information.
+3. Live HR (cmd 204/205) is unverified — the vendor app never sends it. If no value arrives, keep logcat (tags
+   CorosSession, CorosCapture) and an HCI snoop log.
+4. Sync: progress stages appear; workouts match the COROS app (duration, distance, calories, avg/max HR, laps, GPS
+   track). Note in logcat whether the watch lists sport data as tag-88 files or record entries.
+5. Daily: steps, heart rate, resting HR, HRV, SpO2, stress and sleep stages match the COROS app for the same day. If
+   values look shifted after the first record, check the record stride first (A*B vs header_len + A*B, D-115).
+6. A second sync downloads only new data; a disconnect mid-sync resumes on the next sync.
+7. On any failure: enable the Bluetooth HCI snoop log, reproduce, `adb bugreport`, keep logcat. Raw payloads
+   (kinds `coros.sport`, `coros.daily`) are stored, so a decoder fix can reprocess them.
+8. When everything matches: turn the hold-back flag on for release per slice (D-112) and merge `coros-ble-sync`.
+
+## Known gaps and follow-ups
+- Five older E2E tests (Garmin, Zepp, Standard, UserJourney, DemoData) fail on stale tags (`summary_card_*`,
+  `feed_list`, `nav_HEALTH`; Home now uses `card_<METRIC>` in `summary_list`) — pre-existing, not caused by COROS (D-1217).
+- Not implemented: legacy 16-byte BE bond_id for old PACE firmware; V0/V1/V3 transports; auth 0xC4 (D-004);
+  multisport files (118/135, skipped with a warning); voice/sysinfo/syslog files; respiratory rate (no HealthRecord
+  type); meaning of cmd 8 byte 0; legacy v0 daily header; `check_block_is_repeat`; a ForceOverrideMark producer;
+  data-channel pkgIndex validation; real bytes for `block_exsit`-skipped blocks (zero-filled placeholder).
+- bond_id identity is per watch (persisted per device address), not per app install.

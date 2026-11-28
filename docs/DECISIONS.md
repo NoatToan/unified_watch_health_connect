@@ -310,6 +310,19 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   auth 0xC4 (D-004). 188 test pass toàn module.
   Lý do: triển khai lát dọc đầu tiên của D-112 theo spec A/A2, không đoán byte.
 
+- **D-117** · 2026-11-29 · Engine sync lịch sử COROS (cmd 186/124/125) + giải mã bài tập/daily — **Chốt** (kiến trúc), **Tạm** (bật cho release)
+  Engine sync: truy vấn 186 (loại {0,2,3}), truyền block 124/125 qua kênh data, JAMCRC32 (CRC16-CCITT-FALSE khi field
+  CRC32 = 0), tối đa 3 lần thử mỗi block, bỏ qua `block_exsit`, resume giữa file, header tăng dần lưu theo đồng hồ.
+  `dataIndex` bài tập = tag của entry 186 (88 cho `SynFileInfo` kèm `file_type/file_id`; tag 89 và tag khác là record
+  entry kèm `SynBlockHeader`), daily = 5; ack 125 = `i32 offset | u8 ack_status | u8 data_index | extra`
+  (`rea-output/coros/spec/qa/sport_index_ack.log`). Record entry bài tập được sync và chống trùng theo bộ định danh của
+  app (`start_utc, sport_type, random_flag, device_type, device_id`). Giải mã bài tập (block 128/129, GPS, HR frequency,
+  block 191 qua `FieldValue` mô hình không-oneof để chịu lỗi) và daily (D-115); lưu `RawPayload` (`coros.sport`,
+  `coros.daily`) để reprocess. Trong lúc viết test đã sửa 3 lỗi: mất định danh file ở probe cuối file, CRC32 đọc nhầm
+  header vòng trước, nhánh `block_exsit` là code chết. `HISTORY_SYNC` chỉ bật khi cờ hold-back bật (`BuildConfig.DEBUG`,
+  inject được qua `CorosSessionConfig`). 280 test module; `CorosWatchE2ETest` 11/11 với đồng hồ ảo (D-1217).
+  Lý do: lát dọc sync của D-112, mọi byte theo spec/DeepSeek; release chỉ bật sau khi người dùng xác nhận trên đồng hồ thật.
+
 ## E2E / UI
 
 - **D-201** · 2026-11-06 · Mock provider / build — **Chốt**
@@ -4745,7 +4758,7 @@ byte-level parser đều **Tạm**, chờ user tự verify trên Xiaomi Smart Ba
   2s) → engine đồng bộ cmd 124/125/186 phục vụ 1 file sport (W4 block 128 summary/129 lap ×2/GPS
   100-103+106/126 HR frequency) + 1 daily blob (block header v2 `A5 5A` + record tag 0/1/2/4/10 và
   tag 8 subtype 0 `fitness_hrv`/3 `rhm`), CRC thật (CRC16-CCITT-FALSE cho block/sub-header, JAMCRC cho
-  `block_crc32`). `dataIndex`/layout ack theo đúng D-1082 (tag 88 cho sport, 5 cho daily, ack
+  `block_crc32`). `dataIndex`/layout ack theo đúng D-117 (tag 88 cho sport, 5 cho daily, ack
   `offset|status|dataIndex|extra`) — verify bằng chạy thật, không chỉnh driver để qua được giả lập.
   **Phụ thuộc mới**: `:core:demo` thêm `implementation(projects.driver.corosProto)` — ngoại lệ duy
   nhất so với Garmin/Huawei/Zepp (viết lại toàn bộ wire protocol độc lập, không phụ thuộc driver nào):

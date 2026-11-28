@@ -1,6 +1,7 @@
 # COROS Android 4.11.8 — BLE device protocol (direct watch connection)
 
-**History.** 2026-11-28 (later): folded A2 helper resolutions and the native daily grammar (spec C).
+**History.** 2026-11-29: sync data index/ack, record entries, FieldValue, block-129 trailer, daily corrections.
+2026-11-28 (later): folded A2 helper resolutions and the native daily grammar (spec C).
 Versions of this document before 2026-11-28 were reconstructed from `strings`/class inventory
 only (the APK is shell-wrapped) and concluded that command IDs, frame layouts and method bodies were
 unrecoverable. That conclusion is superseded by **D-111**: 15 hidden DEX images were rebuilt and 56
@@ -19,8 +20,10 @@ MTU 247 and "OS bond required" are dropped.
 > literal. Evidence paths are under `rea-output/coros/` (outside this git repo):
 > `jadx-recovered/dex9/sources/` (dex9), `jadx-recovered/dex11/sources/` (dex11), `native/protos/`
 > (regenerated schemas), `recovered_7.dex` / `recovered_8.dex` (single-class jadx dumps),
-> `recovered_constants.md` (constant tables), and the distilled specs `spec/A2_helpers.md` (transport
-> helpers) and `spec/C_daily_native.md` (native daily grammar). Line numbers refer to the recovered
+> `recovered_constants.md` (constant tables), the distilled specs `spec/A2_helpers.md` (transport
+> helpers) and `spec/C_daily_native.md` (native daily grammar), and the settled sync Q&A in `spec/qa/`
+> (`sport_index_ack.log`, `record_entry_identity.log`, `ts_block124_variant.log`,
+> `ts_block129_trailer.log`, `fieldvalue_check.log`). Line numbers refer to the recovered
 > sources. Native citations in spec C are ELF file virtual addresses (Ghidra address = VA + `0x100000`).
 
 ---
@@ -475,7 +478,8 @@ Wire ids below are the values passed as `cmd` to the frame builder. `protocol_re
 [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:637-674,732-969`:
 
 ```
-u8  data_index              // 0,3,5,... ; see §8.1
+u8  data_index              // sport = cmd-186 entry tag (88 for SynFileInfo, else the record tag);
+                            // daily = literal 5; there is no data index 0 (§8.1)
 i32 file_offset             // current byte offset (this.e)
 u8  sync_mode               // AUTO_BACKGROUND=0, MANUAL=1, AUTO_FOREGROUND=2, AUTO_SPORTING=3
 i32 now_device_seconds      // Unix seconds - 1388534400 (device epoch, §10.1)
@@ -491,6 +495,30 @@ The header variant is used for `SynRecordInfo`; the file variant for `DeviceFile
 has no header/file id, so its request is the 12-byte prefix alone
 [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:627-666`. Request timeout 1 s; transaction
 timeout 20 s [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:669-674`.
+
+**`data_index` for sport is the cmd-186 entry tag, not 0.** `uc.z0` reads each 186 reply entry as
+`[tag u8][len u8][payload]` and builds `SyncParam(tag, …)`; every sport `uc.f1` construction site passes
+`SyncParam.getFileIndex()` — i.e. that tag — verbatim as the constructor's data index [V]
+`rea-output/coros/spec/qa/sport_index_ack.log` Q1. Consequently:
+
+- `tag == 88` (`SynFileInfo`) → **one transaction per `file_id_arr` element**, each identified only by
+  the 8-byte trailer `i32 file_type LE | i32 file_id LE`; `data_index` is `0x58` for every such
+  transaction. `SynBlockHeader.file_index` is never used as the transfer index — its only consumers are
+  the tag-89 cache-file names (§8.3).
+- `tag == 89` and every other tag are `SynRecordInfo` **record entries**; their transfer carries
+  `u8 len + SynBlockHeader`, and `data_index` is that same tag byte (reply tags 3/4 → bytes `03`/`04`).
+- Daily is the literal `new uc.f1(5)` — hard-coded, not looked up from `SynFileType`.
+- **There is no `new uc.f1(0)`** in the recovered sources; `0` is only the `SynFileType` SPORT
+  value/payload format.
+
+[V] `rea-output/coros/spec/qa/sport_index_ack.log` Q1, `rea-output/coros/spec/qa/ts_block124_variant.log`.
+
+**The FILE variant lives for the whole transaction.** `DeviceFileInfo F` is set once at construction and
+never cleared, so a sport whole-file transaction sends `file_type + file_id` on **every** headerless 124
+request — not just the first — including the post-ACK EOF probe. HEADER and FILE are mutually exclusive:
+when a header is present the `else if` chain emits only the length-prefixed header. The NONE form (12-byte
+prefix only) exists only for daily and for record entries with no header [V]
+`rea-output/coros/spec/qa/ts_block124_variant.log`.
 
 Response cmd 124 (first 18+ bytes after `[cmd,0]`), parsed at payload offset 2
 [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:796-969,808,822-856`:
@@ -622,8 +650,11 @@ layer requests by id, not by size [V] `rea-output/coros/native/protos/syn_info.p
 
 ### 8.3 Incremental selection: saved headers and force-override marks
 
-- The app persists one block header per file index as `<deviceId>_<file_index>.blk`
-  [V] `rea-output/coros/jadx-recovered/dex9/sources/vc/h.java:299-317`.
+- The app persists one block header per **tag slot** as `<deviceId>_<tag>.blk`, where the tag is the
+  186 entry tag used as the cmd-124 data index (e.g. `_88.blk` for a `SynFileInfo` file), and echoes
+  those headers on the next 186 query under the same tag byte
+  [V] `rea-output/coros/jadx-recovered/dex9/sources/vc/h.java:299-317`,
+  `rea-output/coros/spec/qa/record_entry_identity.log` Q1.
 - On query it merges cached **server** and **device** headers (plus cached entries for indexes 14, 64,
   67) and sends one raw `SynBlockHeader` per index
   [V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/l0.java:80-190,197-227`.
@@ -636,8 +667,15 @@ layer requests by id, not by size [V] `rea-output/coros/native/protos/syn_info.p
 - `LastSyncHeader` / `UserSyncHeader` exist in the schema
   [V] `rea-output/coros/native/protos/syn_info.proto`, but this v2 path serializes neither: it sends raw
   per-index headers. Do not invent a `LastSyncHeader` frame for 4.11.8.
-- `SynRecordInfo.remain_size` is the resume hint; the header carries `index`, `block_size`,
-  `block_crc32`, `block_exsit` [V] `rea-output/coros/native/protos/syn_info.proto`.
+- `SynRecordInfo.remain_size` is **dead**: its only accessor is never called anywhere in the app, so
+  the protocol has no `remain_size` resume hint in practice. The header carries `index`, `block_size`,
+  `block_crc32`, `block_exsit` [V] `rea-output/coros/spec/qa/record_entry_identity.log` Q2,
+  `rea-output/coros/native/protos/syn_info.proto`.
+- A record entry's cross-query identity is `start_utc + sport_type + random_flag + device_type +
+  device_id` (the `vc.h` directory key, plus the block `index`) — not `block_id` and not `file_index`.
+  `block_id` is a monotonically increasing header version/progress counter; the native header-merge
+  compares it only as a tiebreaker after `start_utc` [V]
+  `rea-output/coros/spec/qa/record_entry_identity.log` Q1.
 
 ### 8.4 Requesting one block — cmd 124
 
@@ -649,11 +687,14 @@ A header `block_size` of 0 also means 4096, and the app grows the tracked block 
 is larger [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:1325-1338`. File offset is
 `block_index * block_size` [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:1214`.
 
-Before sending, `f1.g()` asks the cache whether that block (same index + same CRC32) is already present,
-sets `block_exsit = 1` if so, and re-serializes the header
-[V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:585-625`. This is the skip mechanism: the
-watch may omit an existing block. A response with `block_exsit == 1` makes the app advance `e += q` and
-immediately request the next header
+Before sending, `f1.g()` computes the **phone-side** cache verdict and **overwrites** the 186 reply's
+`block_exsit` with it (`if (header.block_exsit != cacheHit) header = header.toBuilder()
+.setBlockExsit(cacheHit).build()`), then re-serializes that header into the 124 payload
+[V] `rea-output/coros/spec/qa/record_entry_identity.log` Q2,
+`rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:585-625`. There is **no pre-124 skip**: a fully
+cached item still costs a 124 round trip (and no cmd 125, because no data bytes were received), and
+`remain_size` is never consulted. The skip is realised only **after** the 124 reply: the app checks its
+own outgoing header's `block_exsit == 1`, advances `e += q`, and immediately sends the next 124
 [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:957-968`.
 
 Example (illustrative; field layout is [V]): daily first request, AUTO_BACKGROUND, UTC+7
@@ -678,15 +719,34 @@ Example (illustrative; field layout is [V]): daily first request, AUTO_BACKGROUN
   `DeviceFileCache.a(offset,...)` appends when `offset >= file.length()`, otherwise seeks/overwrites, then
   verifies by read-back comparison (CRC32 over a newly created file)
   [V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/DeviceFileCache.java:59-130`.
-- After a good block, `e += q` and the app sends block ack **125**
-  [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:517-530`: `i32 new_file_offset`,
-  `u8 ack_status` (1 = accepted/advance, 0 = retry same header), `u8 data_index`, optional next header
-  (length-prefixed) or `file_type,file_id`
-  [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:487-530`.
-- The device answers 125 with the next header at byte 3 (length-prefixed)
-  [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:740-764`. The app advances the header
-  (`h(A)`), then either requests the next block (`ack_status != 0`) or waits 300 ms and retries
-  [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:777-794`.
+- After a good block, `e += q` and the app sends block ack **125** with payload
+  `i32 offset LE | u8 ack_status | u8 data_index | extra`, where `offset` is the post-block byte offset,
+  `ack_status` is 1 = accepted/advance or 0 = retry the same block, and `extra` is [V]
+  `rea-output/coros/spec/qa/sport_index_ack.log` Q2,
+  `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:487-531`:
+  - `i32 file_type LE + i32 file_id LE` (8 bytes) when `DeviceFileInfo F != null` — a tag-88 sport
+    whole-file transaction;
+  - otherwise `u8 len + SynBlockHeader` when a next header exists (record entries, tag 89);
+  - otherwise nothing — daily (index 5) and record entries with no header.
+
+  Three payload examples (offset 4096 = first 4 KiB block accepted):
+  ```
+  00 10 00 00 | 01 | 58 | 00 00 00 00 | 03 00 00 00   (tag 88: file_type 0, file_id 3; 14 bytes)
+  00 10 00 00 | 01 | 03 | 14 <20-byte SynBlockHeader>  (record entry: index 3, header len 0x14)
+  00 10 00 00 | 01 | 05                                (daily: index 5, no trailer; 6 bytes)
+  ```
+  The tag-88 example is sent on air as `7D 00` + those 14 payload bytes (checksums off) [V]
+  `rea-output/coros/spec/qa/sport_index_ack.log` Q2. All multi-byte fields are little-endian.
+- The device answers 125 with the next header at byte 3 (length-prefixed) or none
+  [V] `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:740-764`. **Early stop:** the completion
+  test is `d() = remaining_size <= block_size && next_header == null && ack_status == 1`; when `d()` is
+  true the app stops immediately and sends **no** follow-up 124 at all. Otherwise it replaces the
+  tracked header with the reply's next header (`null` when absent), then either requests the next block
+  (`ack_status != 0`) or waits 300 ms and retries. A headerless follow-up on a sport whole-file
+  transaction still carries `file_type + file_id` (the FILE variant is re-attached on every request,
+  including the post-ACK EOF probe); a reply with `block_size == 0 && remaining_size == 0` also stops
+  with success [V] `rea-output/coros/spec/qa/ts_block124_variant.log`,
+  `rea-output/coros/jadx-recovered/dex9/sources/uc/f1.java:481-483,777-794,860-862`.
 
 ### 8.6 Stop codes and "SynStopType"
 
@@ -722,8 +782,8 @@ Example (illustrative; field layout is [V]): daily first request, AUTO_BACKGROUN
 
 ### 8.8 Daily record on the v2 path (no header query)
 
-Daily data is a file/block transfer on **data index 5** (`SYN_FILE_TYPE_DAILY_RECORD`), started by task
-case 25 with `new uc.f1(5)`, name `daily_data`
+Daily data is a file/block transfer on **data index 5** (`SYN_FILE_TYPE_DAILY_RECORD`) — the literal,
+hard-coded `new uc.f1(5)`, not a `SynFileType` lookup — started by task case 25, name `daily_data`
 [V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/j0.java:15-24`,
 `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/j1.java:1939-1942`,
 `rea-output/coros/native/protos/syn_info.proto`. No sync-header query is made; the first 124 request is
@@ -756,24 +816,29 @@ BLE framing [V].
 
 ## 9. File/channel types and payload formats
 
-| data index | `SynFileType` | wire payload | decoder | result |
-|---:|---|---|---|---|
-| 0 | SPORT (0) | stream of `[type u8][len i32][crc16 u16][data]` blocks | Java + native for 191 | summary/lap/GPS/HR |
-| 1 | VOICE_NOTE (1) | Opus file chunks | `DeviceFileCache` / audio converter | `.opus` file |
-| 2 | VOICE_NOTE_INDEX (2) | opaque index file | none in BLE module | `.dat` file |
-| 3 | SYSINFO_RECORD (3) | opaque | none found | device info blob [I] |
-| 4 | SYSLOG_RECORD (4) | opaque | none found | log blob [I] |
-| 5 | DAILY_RECORD (5) | magic-delimited daily record stream (§9.2) | `libw4-jni` (`nativeCreateDailyInfoParseDeviceOri`) | `CRSLDaily.DailyInfo` |
-| 12,40,42 | not in `SynFileType` | opaque logs/debug/plan | `uc.f1` only | cached bytes |
-| 53,55,65,93 | not in `SynFileType` | POI/map/duration sport/storage | `uc.f1` only | cached bytes |
+The **cmd-124 `dataIndex` is not the `SynFileType`**. For a sport transfer it is the cmd-186 entry tag
+(88 for a `SynFileInfo` whole file, otherwise the record tag); daily is the literal `5`. There is no
+data index 0 [V] `rea-output/coros/spec/qa/sport_index_ack.log` Q1, §6.1.
 
-Channel numbers are the `uc.f1(int)` data indexes
-[V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/j1.java:1939-1942,1952-1970,2487,2615-2642,2712`,
+| `SynFileType` / channel | cmd-124 `dataIndex` | wire payload | decoder | result |
+|---|---|---|---|---|
+| SPORT (0) | 186 entry tag: `0x58`/88 for `SynFileInfo` (one per `file_id_arr` element), otherwise the record tag (e.g. 3/4) — never 0 | stream of `[type u8][len i32][crc16 u16][data]` blocks | Java + native for 191 | summary/lap/GPS/HR |
+| VOICE_NOTE (1) | file-param tag (88/89) | Opus file chunks | `DeviceFileCache` / audio converter | `.opus` file |
+| VOICE_NOTE_INDEX (2) | file-param tag (88/89) | opaque index file | none in BLE module | `.dat` file |
+| SYSINFO_RECORD (3) | file-param tag (88/89) | opaque | none found | device info blob [I] |
+| SYSLOG_RECORD (4) | file-param tag (88/89) | opaque | none found | log blob [I] |
+| DAILY_RECORD (5) | literal 5 | magic-delimited daily record stream (§9.2) | `libw4-jni` (`nativeCreateDailyInfoParseDeviceOri`) | `CRSLDaily.DailyInfo` |
+| 12,40,42 | literal 12/40/42 | opaque logs/debug/plan | `uc.f1` only | cached bytes |
+| 53,55,65,93 | literal 53/55/65/93 | POI/map/duration sport/storage | `uc.f1` only | cached bytes |
+
+Channel numbers are the `uc.f1(int)` constructor arguments, derived for sport/daily as the first column
+says [V] `rea-output/coros/spec/qa/sport_index_ack.log` Q1,
+`rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/j1.java:1939-1942,1952-1970,2487,2615-2642,2712`,
 `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/k0.java:15-22`,
 `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/version2/j0.java:20`. Only
 0–5 have `SynFileType` names [V] `rea-output/coros/native/protos/syn_info.proto`.
 
-### 9.1 Sport (index 0)
+### 9.1 Sport payload (`SynFileType` 0)
 
 Sport files are a sequence of `[item_type u8][data_length i32][data_crc16 u16][data]` blocks;
 `item_type` is `CRSLEnumDefine.YFSportDataType` and the CRC is CCITT-FALSE
@@ -838,8 +903,14 @@ advance = 7 + payload_len
   type 3 `PaceStrategy{summary=1, repeated StrategySection section=2, string strategy_name=3,
   repeated SlopeSegment track_slope=4}` [I: Java stores the raw bytes and parses this schema elsewhere].
   Types 2/4/5 have no parser in this build.
-- `FieldValue` is a oneof: `v_int32=1, v_int64=2, v_uint32=3, v_uint64=4, v_double=5, v_float=6,
-  v_bool=7, v_string=8`, plus `data_type=20, unit_type=21, scale=22`. Map keys are
+- `FieldValue` has a **single oneof named `data` that contains all 11 fields**: the value fields
+  `v_int32=1, v_int64=2, v_uint32=3, v_uint64=4, v_double=5, v_float=6, v_bool=7, v_string=8` **and**
+  the metadata `data_type=20, unit_type=21, scale=22` — every field, including those three, carries
+  `oneof_index: 0` in the recovered descriptor. At most one field is set on the wire, so a `FieldValue`
+  cannot carry a value and its `data_type`/`unit_type`/`scale` at the same time; treat the metadata as
+  absent when a value field is present. The driver's `:driver:coros-proto` models `FieldValue`
+  **without** a oneof (plain optional fields) so decoding is tolerant [V]
+  `rea-output/coros/spec/qa/fieldvalue_check.log`. Map keys are
   `CRSLSportField.FieldType` values, e.g. `start_timestamp=11`, `end_timestamp=13`, `sport_type=4`,
   `total_time=14`, `distance=116`, `calories=125`, `avg_heartrate=126`, `max_heartrate=127`,
   `min_heartrate=128` [V] `rea-output/coros/native/protos/CRSLSportField.proto`.
@@ -907,7 +978,12 @@ Record header forms [V] `rea-output/coros/spec/C_daily_native.md` §1.2.1-1.2.4 
 | Compact v1 | bit0 = 0 | 1 byte; `type = (W>>1)&7`, `A = (W>>4)&0xF` | `A*B - 1`; valid only if `B != 0` |
 | Main v1 | bit0 = 1, type != 0x1F | 2 bytes; `type = ((W>>5)&0x18) \| ((W>>1)&7)` (5 bits), `A = ((W>>6)&0x3F0) \| ((W>>4)&0xF)` (10 bits) | `A*B - 2`; stride `A*B`; no per-record CRC |
 | v2 block header | bit0 = 1, type = 0x1F | 2-byte word + sub-header `A` (≤14), see below | `A` (the sub-header itself); a valid header spans 16 bytes |
-| Legacy v0 block | bit0 = 0, low nibble of byte 0 = 0xF | 4 bytes; `b3=(b0+b1+b2)&0xFF`, `type=0x0F`, `A=(b0>>4)&3`, `B=(u32>>8)&0x3F`, extra 12 bits = `((u32&0xC0)<<4) \| ((u32>>14)&0x3FF)` | old-firmware delimiter only; modern watches use v2 |
+| Legacy v0 block | bit0 = 0 **and `byte0 & 0x0F == 0x0F`** | 4 bytes; `b3=(b0+b1+b2)&0xFF`, `type=0x0F`, `A=(b0>>4)&3`, `B=(u32>>8)&0x3F`, extra 12 bits = `((u32&0xC0)<<4) \| ((u32>>14)&0x3FF)` | old-firmware delimiter only; modern watches use v2 |
+
+The main-v1 stride is **`A*B`**, which is what makes the 61-byte vector in §9.2.8 line up. An alternative
+assembly reading of the same parser advances by `header_len + A*B`; the two agree only if `header_len`
+were 0. **Open:** check the stride first on a real capture — values shifted after the first record are
+the symptom [I] (D-115).
 
 v2 block sub-header (`sub`, copied from `cursor + 2`; `B` becomes the `unit_count` for following
 records):
@@ -963,10 +1039,13 @@ Fixed-layout records:
 | 5 | 5..28 | u8[24] | heart rates, one per step; `0xFF` terminates early |
 | 9 | 0 | u32 | start device-epoch seconds |
 | 9 | 4 | u8 | sample count `n`, clamped to `(payload_len-5)/2` |
-| 9 | 5+2i | u16 | low byte = delta seconds / 10; high byte = sleep state; timestamps accumulate `t += low*10` |
+| 9 | 5+2i | u16 | low byte = delta seconds / 10; high byte = **heart rate, bpm**; timestamps accumulate `t += low*10` |
 | 10 | 0 | u32 | device-epoch seconds |
 | 10 | 4 | u8 | resting HR, bpm (stored as `DailyHrmInfo` with `type = 1`) |
 | 10 | 5..8 | — | unused/reserved |
+
+The high byte of a tag-9 sample is **heart rate in bpm**, not a sleep state — correction from the
+decoder work (D-115) against the native spec's label; sleep staging itself comes from tag 4.
 
 Tag 1 sets `timestamp = device_utc(minutes*60)` and
 `time_index = local_seconds_since_midnight / (segment_time*60)`, clamped to the day; in this build
@@ -1380,6 +1459,49 @@ deg). The app adds the sport-type value into the first lap's cumulative distance
 like a legacy sentinel/bug and should not be copied
 [V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/w4/sport/sportdataitem/ItemNewLapInfoPackage.java:120-125`.
 
+**Block 129 run-lap trailer** (settled 2026-11-29). After the common lap fields the parser reads a
+run-specific trailer starting at payload offset **92** (7-byte TLV header + `baseLength` 85) [V]
+`rea-output/coros/spec/qa/ts_block129_trailer.log`,
+`rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/w4/sport/sportdataitem/ItemNewLapInfoPackage.java:238-281`:
+
+| +off | type | field |
+|---:|---|---|
+| 0 | i32 | `step` |
+| 4 | u16 | `avgStepLen` (value masked to 8 bits; the read still consumes 2 bytes) |
+| 6 | u8 | `avgCadence` |
+| 7 | u8 | `maxCadence` |
+| 8 | u16 | `avgMovePace` |
+| 10 | u16 | `maxPace` |
+| 12 | u16 | `avgPace` |
+| 14, 16 | u16 | unused |
+| 18 | u16 | `lap_google_ele_asc` |
+| 20 | u16 | `lap_google_ele_desc` |
+| 22 | u16 | `power` |
+| 24 | u16 | `efficiency` |
+| 26 | u16 | `vertical_ratio` |
+| 28 | u16 | `avg_ground_time` |
+| 30 | u16 | `avg_ground_balance` |
+| 32 | u16 | `avg_vertical_vibration` |
+| 34 | i16 (signed) | `lap_max_slope` |
+| 36 | u16 | `lap_legstiffness` |
+| 38 | u8 | `grading_system` |
+| 39 | u8 | `lap_max_grade` |
+| 40 | u8 | `lap_situation` |
+| 41 | u16 | `lap_falls` |
+| 43 | u32 | `lap_max_fall_height_cm` (`0xFFFFFFFF` = no page) |
+| 47 | u16 | `lap_climb_floors` |
+| 49 | i16 (signed) | `lap_avg_slope` |
+| 51 | 33 bytes | `cpName`, read only when ≥ 33 bytes remain |
+
+This is the **step-first** order, not the block-128 order; `avgStepLen` is a u16, so `avgCadence` is at
++6, not +5 (earlier prose that put cadence at +5 was off by one from that field onward). A standard
+92-byte trailer reads only `cpName` (+51..+83); +84..+91 are unread. When the trailer is larger
+(`remaining ≥ 96`, i.e. `diffLength ≥ 147`) the parser skips the +84..+141 span, reads and discards an
+i32 at +142, then reads `recoveryHR` at +146. The older synthetic test vector was generated from the
+block-128 layout and must not be reused for 129; a correct trailer begins
+`e8 03 00 00 6e 00 55 5c ...` (step 1000, avgStepLen 110, avgCadence 85, maxCadence 92)
+[V layout from the app's parser; I: no real capture on disk yet, validate 129 first when one arrives].
+
 GPS blocks 100–106/166 must be zipped by index, not by block order
 [V] `rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/w4/sport/sportdataitem/ItemGpsPackage.java:45-65`;
 scales: lat/lon `/1e7` degrees, altitude/accuracy/speed `/10000`, distance `/100` metres, time `u32`
@@ -1488,6 +1610,12 @@ Sport type enum (`CRSLEnumDefine.EnumSportType.CRSLSportType`), selected values:
     ported here [V] `rea-output/coros/spec/C_daily_native.md` §§4, 8.8.
 19. **`DailySummaryInfo.total_calories` unit (cal vs kcal) and the `DailyStress` score range** are not
     declared in the proto; `total_time` is confirmed as minutes [V §9.2.3].
+20. **Daily record stride**: `A*B` matches the 61-byte vector, but an alternative assembly reading of
+    the same parser advances by `header_len + A*B`. Check the stride first on a real capture — a shift
+    after the first record is the symptom (D-115, §9.2.2).
+21. **Block 129 run-lap trailer on hardware**: offsets are settled from the app's own parser
+    (`ts_block129_trailer.log`), but no raw capture exists on disk yet. Validate block 129 first when
+    a capture arrives before extending its fields to other kinds (§10.7).
 
 ## 13. Driver implementation notes
 
@@ -1526,21 +1654,33 @@ Sport type enum (`CRSLEnumDefine.EnumSportType.CRSLSportType`), selected values:
     [V §8.1].
 12. Use cmd 186 only for sport/sysinfo/voice discovery; send requested types `{0,2,3}` and parse tags
     88/89 vs other [V §8.2].
-13. Persist per-file `SynBlockHeader` bytes and force marks; send them on the next 186 query, otherwise
-    every sync is a full sync [V §8.3].
+13. Persist per-tag `SynBlockHeader` bytes (`<device>_<tag>.blk`) and force marks; send them on the next
+    186 query, otherwise every sync is a full sync. Key record entries by
+    `start_utc + sport_type + random_flag + device_type + device_id`, never by `block_id` [V §8.3,
+    `rea-output/coros/spec/qa/record_entry_identity.log`].
 14. Daily is data index 5 and needs no 186 query; drive it with the same 124/125 engine [V §8.8].
 15. Request 124 payload must be exactly `dataIndex, offset, syncMode, nowDeviceSeconds, tz15, 3` plus
-    the header/file variant [V §6.1].
-16. Treat `block_exsit=1` as "skip"; advance by `block_size`, not by received bytes [V §8.4].
+    the header/file variant. `dataIndex` is the 186 entry tag for sport (88 for `SynFileInfo`, otherwise
+    the record tag) and literal 5 for daily — never 0. A sport whole-file transaction re-attaches
+    `file_type + file_id` on every headerless request, including after the final ACK [V §6.1,
+    `rea-output/coros/spec/qa/sport_index_ack.log`, `rea-output/coros/spec/qa/ts_block124_variant.log`].
+16. Send your own cache verdict as `block_exsit` in the first 124 (it overwrites whatever the 186 reply
+    said); do not expect a pre-124 skip and do not read `remain_size`. After the 124 reply, advance by
+    the block size when the outgoing header had `block_exsit=1`; stop early per §8.5 [V §8.4,
+    `rea-output/coros/spec/qa/record_entry_identity.log`].
 17. Validate `block_crc32` as JAMCRC (init 0xFFFFFFFF, no final XOR); fall back to CRC16-CCITT-FALSE
     when the field is 0 [V §8.5].
 18. Retry a bad block at most 3 times, then stop with an error code; do not silently truncate [V §8.5].
 19. Write blocks at `index*block_size` and support resume from an existing prefix; ack with cmd 125
-    only after CRC success [V §8.5].
+    only after CRC success. The ack is `i32 offset | u8 status | u8 dataIndex | extra`, where extra is
+    `i32 file_type + i32 file_id` for tag 88, `u8 len + header` for a record entry with a next header,
+    and nothing for daily [V §8.5, `rea-output/coros/spec/qa/sport_index_ack.log`].
 20. Treat stop codes as success iff the top byte is 0; do not map them to `SynStopType` [V §8.6].
 21. Parse sport files as `W4DataBlock` streams; handle 128/129 for older files and 191 for newer ones.
     A 191 payload is a 7-byte-header TLV (`record_type, len, crc16, payload`), then `SportSummaryPb`
-    (type 0), `SportLapPb` (1) or strategy bytes (3) [V §9.1, §9.1.1].
+    (type 0), `SportLapPb` (1) or strategy bytes (3). Decode `FieldValue` as plain optional fields
+    rather than a oneof: the vendor's single `data` oneof also holds `data_type/unit_type/scale`
+    [V §9.1, §9.1.1, `rea-output/coros/spec/qa/fieldvalue_check.log`].
 22. Zip GPS arrays by index and apply the scales in §10.7; reject invalid lat/lon [V §10.7].
 23. Parse the daily blob per §9.2: magic-delimited records, v2 block header first (gives `unit_count B`),
     then tags 0-13 / tag-8 subtypes; use the 2014 device epoch and 5-min `time_index` slots. Keep the raw
