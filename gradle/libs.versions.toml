@@ -36,6 +36,11 @@ okhttp = "4.12.0"
 coilCompose = "2.7.0"
 androidxBrowser = "1.8.0"
 
+# COROS protobuf codegen (D-112/D-114, driver/coros-proto): Square Wire generates Kotlin from our
+# own minimal .proto files, never the vendor's. Latest stable release on Maven Central as of
+# 2026-11-28 (8.0.0-alpha01 also published but pre-release, skipped for a production module).
+wire = "7.2.2"
+
 # Testing
 junit4 = "4.13.2"
 androidxTest = "1.7.0"
@@ -91,6 +96,8 @@ okhttp = { group = "com.squareup.okhttp3", name = "okhttp", version.ref = "okhtt
 coil-compose = { group = "io.coil-kt", name = "coil-compose", version.ref = "coilCompose" }
 androidx-browser = { group = "androidx.browser", name = "browser", version.ref = "androidxBrowser" }
 
+wire-runtime = { group = "com.squareup.wire", name = "wire-runtime", version.ref = "wire" }
+
 junit4 = { group = "junit", name = "junit", version.ref = "junit4" }
 androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTest" }
 androidx-test-rules = { group = "androidx.test", name = "rules", version.ref = "androidxTest" }
@@ -119,6 +126,7 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 hilt = { id = "com.google.dagger.hilt.android", version.ref = "hilt" }
+wire = { id = "com.squareup.wire", version.ref = "wire" }
 
 # Convention plugins (defined in build-logic)
 unifiedhealth-android-application = { id = "unifiedhealth.android.application" }

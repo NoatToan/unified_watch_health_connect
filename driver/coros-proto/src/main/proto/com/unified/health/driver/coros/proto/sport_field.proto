@@ -1,0 +1,241 @@
+syntax = "proto3";
+
+package com.unified.health.driver.coros.proto;
+
+// COROS sport summary/lap records (history-sync file type SYN_FILE_TYPE_SPORT; the native block
+// 191 container TODO(coros-protocol) frames one or more of these -- the outer framing needs the
+// pending native-daily-grammar spec, out of scope here).
+//
+// The vendor represents sport data as a generic `map<uint32, FieldValue>` bag rather than named
+// fields. `FieldType` below is the key -> semantic-name lookup for that map (for example
+// FIELD_TYPE_START_TIMESTAMP, FIELD_TYPE_DISTANCE, FIELD_TYPE_AVG_HEARTRATE, FIELD_TYPE_MAX_SPEED)
+// -- this is how "identifiers, start/end time, sport type, duration, distance, calories, avg/max
+// heart rate, pace/speed, basic lap fields" are actually represented on the wire.
+//
+// Source: DeepSeek distillation (2026-11-28, TP task) of the complete, verbatim recovered
+// `rea-output/coros/native/protos/CRSLSportField.proto` (191 lines; vendor package `SportDataPB`,
+// placed under this module's own package instead, per D-112). DeepSeek printed the entire file
+// verbatim, so every message/enum value below is [V], not reconstructed from a partial table.
+//
+// Deliberately omitted (not asked for by this task, and not required to decode SportSummaryPb/
+// SportLapPb): the vendor's `SportLapCacheInfo { repeated SportLapPb cache_lap = 1; }`.
+
+// [V] CRSLSportField.proto FieldType (132 values): the semantic name for each `SportItemPb.fields`
+// map key (`data` in the vendor source; see SportItemPb below for the rename). Not itself
+// referenced as a field's declared type anywhere in the vendor schema (the map key stays plain
+// uint32) -- provided purely as a lookup table for whoever interprets `SportItemPb.fields` (TS
+// track). Values 0-40 are sport/session-level metadata; 102+ are per-lap/per-item fields.
+// DeepSeek cross-checked this table against the parallel, separately-typed
+// message `SportInfoData` in the neighboring (not reproduced here) `sportinfo.proto`: every
+// numbered field there matches `FieldType value - 100`, e.g. duration_ms 11 <-> 111,
+// distance 16 <-> 116, avg_heartrate 26 <-> 126.
+enum FieldType {
+    FIELD_TYPE_SPORT_MODE = 0;
+    FIELD_TYPE_UNIT_TYPE = 1;
+    FIELD_TYPE_IS_PDR_MODE = 2;
+    FIELD_TYPE_SPEED_UNIT = 3;
+    FIELD_TYPE_SPORT_TYPE = 4;
+    FIELD_TYPE_SPORT_KIND = 5;
+    FIELD_TYPE_IS_SHOW_MS = 6;
+    FIELD_TYPE_DEVICE_NAME = 7;
+    FIELD_TYPE_DEVICE_TYPE = 8;
+    FIELD_TYPE_PRESSURE_UNIT = 9;
+    FIELD_TYPE_START_TIMEZONE = 10;
+    FIELD_TYPE_START_TIMESTAMP = 11;
+    FIELD_TYPE_END_TIMEZONE = 12;
+    FIELD_TYPE_END_TIMESTAMP = 13;
+    FIELD_TYPE_TOTAL_TIME = 14;
+    FIELD_TYPE_USER_ID = 15;
+    FIELD_TYPE_PLAN_ID = 16;
+    FIELD_TYPE_PROGRAM_ID = 17;
+    FIELD_TYPE_PLAN_ID_INDEX = 18;
+    FIELD_TYPE_LAP_DISTANCE = 19;
+    FIELD_TYPE_COMPARE_DISTANCE = 20;
+    FIELD_TYPE_DISTANCE_TYPE = 21;
+    FIELD_TYPE_DATA_STATUS = 22;
+    FIELD_TYPE_TEMPLATE_SPORT_TYPE = 23;
+    FIELD_TYPE_SPORT_UUID = 24;
+    FIELD_TYPE_HAS_MAP_COLOR_SPEED = 25;
+    FIELD_TYPE_IS_CUSTOM_SPORT = 26;
+    FIELD_TYPE_CUSTOM_SPORT_NAME = 27;
+    FIELD_TYPE_CUSTOM_SPORT_ID = 28;
+    FIELD_TYPE_CUSTOM_SPORT_IMAGE = 29;
+    FIELD_TYPE_CUSTOM_DATA_CATEGORY_ARR = 30;
+    FIELD_TYPE_AVG_SPEED = 31;
+    FIELD_TYPE_LAP_TOTAL_TIME = 32;
+    FIELD_TYPE_CUSTOM_DATA_DS_MULTIPLEX = 33;
+    FIELD_TYPE_SEGMENT_NAME = 34;
+    FIELD_TYPE_SEGMENT_ID = 35;
+    FIELD_TYPE_SEGMENT_EFFORT_TYPE = 36;
+    FIELD_TYPE_SEGMENT_EFFORT_NAME = 37;
+    FIELD_TYPE_SEGMENT_EFFORT_DURTION = 38;
+    FIELD_TYPE_SPORT_RUNNING_STATE = 39;
+    FIELD_TYPE_HAS_PROGRAM_SWITCH = 40;
+    FIELD_TYPE_LAP_INDEX = 102;
+    FIELD_TYPE_SECTION_INDEX = 103;
+    FIELD_TYPE_LAP_TYPE = 104;
+    FIELD_TYPE_LAP_INTERVAL = 105;
+    FIELD_TYPE_LAP_MODE = 106;
+    FIELD_TYPE_LAP_NUM = 107;
+    FIELD_TYPE_UTC_MS = 110;
+    FIELD_TYPE_DURATION_MS = 111;
+    FIELD_TYPE_DOWNHILL_DURATION_MS = 112;
+    FIELD_TYPE_PAUSE_DURATION_MS = 113;
+    FIELD_TYPE_DISTANCE = 116;
+    FIELD_TYPE_TOTAL_GPS_DISTANCE = 117;
+    FIELD_TYPE_TOTAL_PERI_DISTANCE = 118;
+    FIELD_TYPE_AVG_MOVE_SPEED = 120;
+    FIELD_TYPE_MAX_SPEED = 121;
+    FIELD_TYPE_AVG_EFFORT_SPEED = 122;
+    FIELD_TYPE_MAX_UNIT_SPEED = 123;
+    FIELD_TYPE_CALORIES = 125;
+    FIELD_TYPE_AVG_HEARTRATE = 126;
+    FIELD_TYPE_MAX_HEARTRATE = 127;
+    FIELD_TYPE_MIN_HEARTRATE = 128;
+    FIELD_TYPE_AVG_HR_EXERCISE = 129;
+    FIELD_TYPE_AVG_HR_REST = 130;
+    FIELD_TYPE_TRAIN_LOAD = 131;
+    FIELD_TYPE_ELEV_GAIN = 135;
+    FIELD_TYPE_ELEV_LOSS = 136;
+    FIELD_TYPE_MIN_ALT = 137;
+    FIELD_TYPE_MAX_ALT = 138;
+    FIELD_TYPE_ALT_OFFSET = 139;
+    FIELD_TYPE_AVG_SLOPE = 140;
+    FIELD_TYPE_MAX_SLOPE = 141;
+    FIELD_TYPE_AVG_CADENCE = 145;
+    FIELD_TYPE_MAX_CADENCE = 146;
+    FIELD_TYPE_AVG_STEP_LEN = 147;
+    FIELD_TYPE_STEP = 148;
+    FIELD_TYPE_AVG_BODY_TEMPC = 150;
+    FIELD_TYPE_AVG_TEMPC = 151;
+    FIELD_TYPE_MAX_BODY_TEMPC = 152;
+    FIELD_TYPE_MIN_BODY_TEMPC = 153;
+    FIELD_TYPE_AVG_POWER = 154;
+    FIELD_TYPE_MAX_POWER = 155;
+    FIELD_TYPE_NP = 156;
+    FIELD_TYPE_WORK = 157;
+    FIELD_TYPE_AVG_RUNNING_EF = 160;
+    FIELD_TYPE_AVG_VERT_RATIO = 161;
+    FIELD_TYPE_AVG_GROUND_TIME = 162;
+    FIELD_TYPE_AVG_GROUND_BALANCE = 163;
+    FIELD_TYPE_AVG_VERT_VIBRATION = 164;
+    FIELD_TYPE_AVG_LEG_SPRING_STIFFNESS = 165;
+    FIELD_TYPE_BEST_SWOLF = 170;
+    FIELD_TYPE_AVG_SWOLF = 171;
+    FIELD_TYPE_MAX_STRK_RATE_LEN = 172;
+    FIELD_TYPE_AVG_STRK_RATE_LEN = 173;
+    FIELD_TYPE_LAP_SWIM_TYPE = 174;
+    FIELD_TYPE_LAP_SWOLF = 175;
+    FIELD_TYPE_AVG_STROKE_RATE = 176;
+    FIELD_TYPE_MAX_STROKE_RATE = 177;
+    FIELD_TYPE_STROKES = 178;
+    FIELD_TYPE_AVG_STROKE_DIST = 179;
+    FIELD_TYPE_EXECUTE_EXERCISE_INDEX = 180;
+    FIELD_TYPE_PROGRAM_EXERCISE_INDEX = 181;
+    FIELD_TYPE_TOTAL_EXERCISE = 182;
+    FIELD_TYPE_TOTAL_SETS = 183;
+    FIELD_TYPE_LAP_SETS_INDEX = 184;
+    FIELD_TYPE_REPS = 185;
+    FIELD_TYPE_LAP_SOURCE_TYPE = 186;
+    FIELD_TYPE_LAP_EXERCISE_TYPE = 187;
+    FIELD_TYPE_LAP_EXERCISE_ID = 188;
+    FIELD_TYPE_LAP_TARGET_TYPE = 189;
+    FIELD_TYPE_LAP_ACTUAL_VALUE = 190;
+    FIELD_TYPE_LAP_REST_TYPE = 191;
+    FIELD_TYPE_LAP_REST_VALUE = 192;
+    FIELD_TYPE_LAP_INTENSITY_TYPE = 193;
+    FIELD_TYPE_LAP_INTENSITY_VALUE = 194;
+    FIELD_TYPE_MAX_JUMP = 195;
+    FIELD_TYPE_STUMBLE_ROPE = 196;
+    FIELD_TYPE_GRADING_SYSTEM = 200;
+    FIELD_TYPE_GRADE_INDEX = 201;
+    FIELD_TYPE_CLIMB_STYLE = 202;
+    FIELD_TYPE_FALLS = 203;
+    FIELD_TYPE_MAX_FALL_HEIGHT = 204;
+    FIELD_TYPE_SUMMARY_RUNS_DURATION = 205;
+    FIELD_TYPE_SUMMARY_RUNS_DISTANCE = 206;
+    FIELD_TYPE_SUMMARY_AVG_5X_10S = 207;
+    FIELD_TYPE_SUMMARY_MAX_10S = 208;
+    FIELD_TYPE_SUMMARY_MAX_2S = 209;
+    FIELD_TYPE_SUMMARY_ALPHA_500 = 210;
+    FIELD_TYPE_SUMMARY_FASTEST_100M = 211;
+    FIELD_TYPE_SUMMARY_FASTEST_250M = 212;
+    FIELD_TYPE_SUMMARY_FASTEST_500M = 213;
+    FIELD_TYPE_SUMMARY_FASTEST_1852M = 214;
+}
+
+// [V] CRSLSportField.proto UnitType: the domain of FieldValue.unit_type (field 21) -- not itself
+// referenced as any field's declared type (that oneof case is a plain uint32); kept purely as
+// documentation of the value's meaning.
+enum UnitType {
+    UNIT_TYPE_NONE = 0;
+    UNIT_TYPE_MILLI_SECOND = 1;
+    UNIT_TYPE_SECOND = 2;
+    UNIT_TYPE_MM = 3;
+    UNIT_TYPE_CM = 4;
+    UNIT_TYPE_M = 5;
+    UNIT_TYPE_KM = 6;
+    UNIT_TYPE_CM_PER_MIN = 7;
+    UNIT_TYPE_KM_PER_HOUR = 8;
+}
+
+// [V] CRSLSportField.proto FieldValueType: the domain of FieldValue.data_type (field 20) -- same
+// caveat as UnitType above: documentation only, not wired as any field's declared type. The vendor
+// enum skips number 8 (`v_string`'s own field *number* inside FieldValue uses 8, a completely
+// separate numbering space -- the two must not be conflated). `V_UNKNOW` is the vendor's own
+// spelling, kept verbatim.
+enum FieldValueType {
+    V_UNKNOW = 0;
+    V_INT32 = 1;
+    V_INT64 = 2;
+    V_UINT32 = 3;
+    V_UINT64 = 4;
+    V_DOUBLE = 5;
+    V_FLOAT = 6;
+    V_BOOL = 7;
+    V_STRING = 9;
+    V_REPEAT_STRING = 10;
+}
+
+// [V] CRSLSportField.proto FieldValue: a tagged-union scalar value. Every case below is a member
+// of the SAME `oneof data` in the vendor source (standard proto3 oneof semantics: at most one case
+// is set at a time -- a FieldValue carries either one scalar payload or one metadata field, never
+// both). There is no sint32/sint64/fixed32/fixed64/sfixed32/sfixed64/bytes case: those types do
+// not appear anywhere in this message.
+message FieldValue {
+    oneof data {
+        int32 v_int32 = 1;
+        int64 v_int64 = 2;
+        uint32 v_uint32 = 3;
+        uint64 v_uint64 = 4;
+        double v_double = 5;
+        float v_float = 6;
+        bool v_bool = 7;
+        string v_string = 8;
+        // [V] Metadata cases, in the same oneof as the scalar cases above.
+        uint32 data_type = 20;
+        uint32 unit_type = 21;
+        uint32 scale = 22;
+    }
+}
+
+// [V] CRSLSportField.proto SportItemPb: one summary or lap record, as a FieldType-keyed bag of
+// FieldValue. This is the vendor's *entire* message -- one field, no others. Named `data` in the
+// vendor source; renamed `fields` here because Wire's Kotlin codegen registers a map field's
+// synthetic entry type under a name derived from the field itself, which would otherwise collide
+// with any other same-named field added to this package later (see sync_header.proto
+// LastSyncHeader.block_headers for the same reasoning). Field number/wire type (map<uint32,
+// FieldValue>, field 1) is unchanged from the vendor.
+message SportItemPb {
+    map<uint32, FieldValue> fields = 1;
+}
+
+// [V] CRSLSportField.proto SportSummaryPb: the whole-activity summary record.
+message SportSummaryPb {
+    SportItemPb summary = 1;
+}
+
+// [V] CRSLSportField.proto SportLapPb: the per-lap records for one activity.
+message SportLapPb {
+    repeated SportItemPb lap = 1;
+}

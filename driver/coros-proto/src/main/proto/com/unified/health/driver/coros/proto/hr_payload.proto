@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+package com.unified.health.driver.coros.proto;
+
+// COROS live heart-rate broadcast payloads, carried as the `extra_data` of a MasterSendCmd or
+// SlaveNotifyCmd (see command_envelope.proto) when `cmd == CmdE.HRM_BROADCAST` (205).
+//
+// Source: DeepSeek distillation (2026-11-28, TP task) of
+// `jadx-recovered/dex9/sources/com/yf/coros/blecmd/BleCmdPayloadPb.java` (vendor file
+// `ble_cmd_payload.proto`, vendor package `com.yf.coros.blecmd`), read directly off the embedded
+// `FileDescriptorProto` bytes. Confidence: [V] for every field number/type below.
+
+// [V] ble_cmd_payload.proto HrmBroadcastSwitch: arms/disarms live HR broadcast. Sent by the phone
+// as a MasterSendCmd's `extra_data`.
+message HrmBroadcastSwitch {
+    // TODO(coros-protocol): confirm against a real watch whether any value other than 0/1 is
+    // meaningful; DeepSeek only confirmed the field's number and type, not its full value space.
+    uint32 onoff = 1;
+    // Epoch seconds. TODO(coros-protocol): confirm whether this must be the current active sport
+    // session's start time, or may be 0/omitted outside a sport session -- unconfirmed without a
+    // real device or HCI snoop log.
+    uint32 sport_start_utc = 2;
+}
+
+// [V] ble_cmd_payload.proto HrSample: one live HR sample. Sent by the watch as a SlaveNotifyCmd's
+// `extra_data`.
+message HrSample {
+    uint32 sport_start_utc = 1;
+    uint32 timestamp_s = 2;
+    uint32 heart_rate = 3;
+}

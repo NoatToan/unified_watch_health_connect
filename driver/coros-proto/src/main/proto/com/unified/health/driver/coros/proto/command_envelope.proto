@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package com.unified.health.driver.coros.proto;
+
+// COROS master/slave command envelope and the recovered slice of its command catalog.
+//
+// Source: DeepSeek distillation (2026-11-28, TP task) of the decompiled protobuf-lite classes
+// under `jadx-recovered/dex9/sources/com/yf/coros/blecmd/`: BleCmdPb.java (vendor file
+// `ble_cmd.proto`, vendor package `com.yf.coros.blecmd`) for the envelope messages, and
+// BleCmdDefPb.java (vendor file `ble_cmd_def.proto`) for the `CMD_E` enum. DeepSeek read the field
+// type enum embedded in each class's `FileDescriptorProto` bytes (13 = TYPE_UINT32, 12 =
+// TYPE_BYTES, 11 = TYPE_MESSAGE) rather than paraphrasing the generated Java getters, so every
+// field number/wire type below is [V] (verified in the decompiled descriptor), not inferred.
+//
+// D-112: this is OUR OWN minimal .proto, not a copy of the vendor's. Message names below match the
+// vendor's (MasterSend, MasterSendCmd, ...) only because those names are already plain English and
+// doing so makes it trivial to cross-check against the DeepSeek evidence table cited above --
+// field/message/enum NAMES never appear on the wire, only field NUMBERS and WIRE TYPES do, and
+// those match the vendor exactly.
+
+// [V] ble_cmd.proto MasterSendCmd: one outbound command. `extra_data` carries the serialized bytes
+// of another protobuf message chosen by `cmd` (e.g. HrmBroadcastSwitch, see hr_payload.proto),
+// or is empty for commands with no payload.
+message MasterSendCmd {
+    uint32 cmd = 1;
+    bytes extra_data = 2;
+}
+
+// [V] ble_cmd.proto MasterSend: the envelope the phone (master) writes to the command channel.
+// Always carries at least one command; the vendor's own field is plain `repeated`, not wrapped.
+message MasterSend {
+    repeated MasterSendCmd send_list = 1;
+}
+
+// [V] ble_cmd.proto SlaveAckCmd: the watch's synchronous result for one MasterSendCmd. The vendor
+// Java source declares the FIELD_NUMBER constants in the order cmd(1), extra_data(3),
+// protocol_ret(2) -- only the field NUMBERS matter for wire compatibility, so they are listed here
+// in ascending order for readability instead.
+message SlaveAckCmd {
+    uint32 cmd = 1;
+    uint32 protocol_ret = 2;
+    bytes extra_data = 3;
+}
+
+// [V] ble_cmd.proto SlaveAck: the watch's acknowledgement envelope, notified back on the command
+// channel in response to a MasterSend.
+message SlaveAck {
+    repeated SlaveAckCmd ack_list = 1;
+}
+
+// [V] ble_cmd.proto SlaveNotifyCmd: one unsolicited, watch-initiated notification (for example a
+// live HR sample while HRM_BROADCAST is armed -- see hr_payload.proto HrSample).
+message SlaveNotifyCmd {
+    uint32 cmd = 1;
+    bytes extra_data = 2;
+}
+
+// [V] ble_cmd.proto SlaveNotify: the watch-initiated, unsolicited notification envelope.
+message SlaveNotify {
+    repeated SlaveNotifyCmd notify_list = 1;
+}
+
+// [V] ble_cmd_def.proto `CMD_E`, renamed `CmdE` for Kotlin enum-type naming style -- the enum
+// TYPE name is never encoded on the wire, only each value's number is, and those are unchanged.
+// This is the *complete* content of `CMD_E` recovered from dex9: only 2 values, NOT the full COROS
+// command catalog (that table is much larger and lives in recovered_constants.tsv, out of scope
+// for this module -- TT/TS consult it directly). `CMD_INVALID` is the mandatory proto3 zero value.
+enum CmdE {
+    CMD_INVALID = 0;
+    HRM_BROADCAST = 205;
+}
