@@ -284,6 +284,32 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   trên dây và dễ đối chiếu bằng chứng.
   Lý do: theo D-112 (codegen thay vì tự giải mã tay), tránh lỗi kiểu dữ liệu (uint32/sint32/packed) khi giải mã.
 
+- **D-115** · 2026-11-28 · Bộ giải mã daily-record COROS (`codec/daily`) — **Chốt** (phạm vi, kiến trúc), **Tạm** (đơn vị [I])
+  Bộ giải mã thuần (không Android/coroutine) cho blob daily (sync index 5, `YfBtResultDailyData.original`) theo
+  `rea-output/coros/spec/C_daily_native.md` và spec B §3/§5, kèm bộ tách TLV block 191 (`codec/sport`). 60 test, khớp
+  toàn bộ vector spec C §7.1–7.4. DeepSeek đính chính 2 chỗ spec C: byte cao của mẫu tag 9 là bpm; header v0 nhận diện
+  bằng `byte0 & 0x0F == 0x0F`. **Ưu tiên kiểm tra đầu tiên trên đồng hồ thật:** stride bản ghi là `A*B` (khớp vector
+  61 byte) hay `header_len + A*B` (cách đọc khác từ assembly) — nếu dữ liệu thật lệch sau bản ghi đầu thì sửa công thức này.
+  Map: nhịp tim chỉ từ tag 1; HRV từ ppg_hrv/ppg_hrv_brief/fitness_hrv; stress từ tag 8/4 và rhm; nhịp tim nghỉ từ tag 10
+  và rhm.hr_rest, lấy giá trị mới nhất trong ngày [I]; `DailyActivity.distanceMeters` = null (daily không có khoảng cách);
+  exerciseMinutes/activeKcal cộng dồn [I]; giấc ngủ từ timeline tag 4 theo luật gộp riêng của driver (không tái tạo thuật
+  toán phiên ngủ/điểm số phía điện thoại); nhịp thở giải mã nhưng chưa có `HealthRecord`. Chưa làm: header v0 cũ,
+  `check_block_is_repeat` (lưu trữ đã idempotent). Mọi đơn vị [I] bị khoá sau cờ hold-back D-112.
+  Lý do: brief TDD (decoder thuần, test theo vector), không đoán field khi chưa có bằng chứng (D-1082).
+
+- **D-116** · 2026-11-28 · Transport V2, bind và lệnh cơ bản COROS (`driver/coros`) — **Chốt** (kiến trúc), **Tạm** (nhận diện, HR trực tiếp)
+  Session mới: đủ 2 họ service V2 (thiếu thì báo không hỗ trợ), bật mọi CCCD (2 s mỗi cái) trước lệnh đầu tiên, khung
+  `[cmd][remaining][chunk]` + checksum 8 bit ở gói cuối theo cờ `is_check_cmd` của bind, kênh lệnh một-request-một-lúc
+  (timeout 5 s), CONNECT_BOND 17 byte với `bond_id` = CRC-32/MPEG-2 của một id ngẫu nhiên 8 byte **theo từng đồng hồ**
+  (lưu qua CredentialReader/Writer theo địa chỉ; id theo lần cài đặt cần store mới ở core:ble — chưa làm), đồng bộ giờ
+  cmd 140 (epoch 2014) + trả lời cmd 8 (pin từ byte 3; byte 0 chưa rõ nghĩa), đọc feature bits cmd 176, HR trực tiếp
+  cmd 204/205. `LinkRequirements(bond = false, mtu = null)` không cần sửa core:ble. 24h/đơn vị/ngôn ngữ lấy theo locale
+  JVM (SessionContext chưa có chỗ cho tuỳ chọn người dùng). Nhận diện: bảng tên `YfBtDeviceType` trước, UUID service chỉ
+  là tín hiệu phụ (Tạm). HR trực tiếp chưa kiểm chứng: app COROS gốc không gọi `HeartRateBroadcastRequest`, viết theo
+  schema (Tạm, kiểm tra trên đồng hồ thật). Chưa làm: `bond_id` 16 byte BE cho PACE firmware cũ, transport V0/V1/V3,
+  auth 0xC4 (D-004). 188 test pass toàn module.
+  Lý do: triển khai lát dọc đầu tiên của D-112 theo spec A/A2, không đoán byte.
+
 ## E2E / UI
 
 - **D-201** · 2026-11-06 · Mock provider / build — **Chốt**
