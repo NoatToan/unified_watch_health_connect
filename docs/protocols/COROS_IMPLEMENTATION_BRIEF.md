@@ -1,255 +1,95 @@
-# COROS Implementation Brief — `driver/coros`
+> Protocol spec: `docs/protocols/COROS_DEVICE_PROTOCOL.md` — byte layouts, citations and evidence behind this plan.
 
-> Mục đích: checklist ưu tiên cho engineer làm `driver/coros`, dựa trên phân tích
-> `com.yf.smart.coros.dist` 4.11.8 (`COROS_DEVICE_PROTOCOL.md`).  
-> Ngày: 2026-11-06.
+# COROS go-live plan — direct BLE sync, Garmin parity
 
-> **Cập nhật 2026-11-08:** đính chính bằng chứng CRC theo `docs/analysis/COROS_CONNECTION_ANALYSIS.md`
-> §4.8. `PACTYP_CRC16`/`PACTYP_CRC32` là enum packet-type của **Opus audio**, không phải framing BLE.
-> Bằng chứng CRC thật là `block_crc32` trong `syn_info.proto`, `CRC16_FIELD_NUMBER` /
-> `CRC_FIELD_NUMBER` và các log retry block. Xem thêm `COROS_DEVICE_PROTOCOL.md` §6.6.
+Status: 2026-11-28. Owner: Opus (coordinator). Decisions: D-111 (DEX recovered), D-112 (direction, ECC council),
+D-113 (auth gate + bond/MTU revisions, to log). Working model: DeepSeek reads RE material and docs, Sonnet agents
+implement, Opus plans/reviews. Repo: /Users/Apple/Documents/Projects/noattoan/unified_health_app.
 
----
+## Evidence (outside git, /Users/Apple/Documents/Projects/noattoan/rea-output/coros/)
+- spec/A_connection_transport.md — scan, GATT, connection, bind/auth, framing, command catalog, live HR (459 lines)
+- spec/B_sync_dataformats.md — history sync (186/124/125), CRCs, file types, data formats, mapping (310 lines)
+- spec/A2_helpers.md (TN-a, pending) — bond_id hash, timezone bytes, checksum details, open items for TT
+- spec/C_daily_native.md (TN-b, pending) — native daily grammar (libw4-jni) + block-191 framing
+- raw (DeepSeek only): jadx-recovered/dex9, recovered_*.dex, recovered_constants.md/.tsv, native/protos (56 .proto)
 
-## Tóm tắt tình trạng
+## Findings that shape the plan
+1. Auth gate PASSES with a condition. No cloud token in BLE. Bind = CONNECT_BOND 0xA5 (17 B) with bond_id =
+   vendor hash of a u64 user id. An unbound watch answers SUCCESS without auth (A §4.3, v0.java:110-126). A watch
+   bound to the COROS app asks for auth: keyType 0 = user's COROS RSA key (user-supplied only; out of v1),
+   keyType 1 = vendor AES key in libw4-jni (forbidden, D-004). v1 supports unbound/reset watches; auth-required
+   states (BOND_BY_OTHER 2, UN_AUTH 4, AUTH_FAILED 5) fail with a Vietnamese instruction to unbind in the COROS app
+   or reset the watch. Real-watch confirmation required.
+2. Transport V2 (A §2, §5): services 6E400001-B5A3-F393-E0A9-77656C6F6F70 (cmd: write …0002, notify …0003) AND
+   6E400001-B5A3-F393-E0A9-E50E24DCCA9E (data: write …0002, notify …0003); optional channel …77757C7F7F70 (special
+   3-byte framing). WRITE_TYPE_NO_RESPONSE. Enable every CCCD (2 s each) before any command. No requestMtu in the
+   vendor app: N = 20 by default; N = ble_mtu*20 when the bind response version >= 3. Frame = [cmd][countdown][chunk]
+   + trailing 8-bit sum while is_check_cmd is on; response/ACK = same cmd with protocol_ret (byte 2) == 1.
+   Version order V3 (wc.a) → V2 → V1 (pc.i) → V0 (nc.a): v1 of our driver supports V2 only, others fail cleanly.
+3. OS bonding: the V2 path never calls createBond (only the legacy connector) → revise D-105 to bond = false for V2
+   (provisional until a real watch confirms).
+4. Commands (A §6): time 140 (9-byte payload; also answer device cmd 8 with the 7-byte time payload), user-info 139,
+   sport-sum 144, device-profile 176, charging 163, file 182, sync 124/125/186, HR broadcast outer 204 / inner 205.
+5. History sync (B §1): cmd 186 header query (types {0,2,3}) → SynFileInfo/SynRecordInfo (protobuf, tags 88/89);
+   cmd 124 block request (payload dataIndex, offset, syncMode, nowDeviceSeconds, tz15, 3 + header/file variant) →
+   block descriptor; data on the data channel; block size P = (block_size_ratio+1)*4096; CRC32 = JAMCRC (reflected
+   IEEE, init 0xFFFFFFFF, no final XOR), CRC16-CCITT-FALSE when the CRC32 field is 0; skip block_exsit=1; write at
+   index*block_size; ack cmd 125 after CRC success; max 3 retries per block; success iff stop-code top byte is 0.
+   Incremental sync = persist per-file SynBlockHeader bytes + ForceOverrideMark and send them on the next 186.
+   Daily = data index 5, no 186 query, same 124/125 engine.
+6. Sport files (index 0, B §2.1): W4DataBlock stream [type u8][len i32][crc16 u16][data]; 128 summary, 129 laps,
+   135 multisport, 100–106/166 GPS arrays, 126/127 HR series are parsed in Java → implementable now; 191 = native
+   protobuf container (SportSummaryPb/SportLapPb) whose inner framing needs TN-b.
+7. Daily (index 5, B §2.2): proprietary packed format parsed natively (libw4-jni parseDailyDeviceOri →
+   CRSLDaily.DailyInfo: summary, hrm, sleep, ppg_hrv, rhm/SpO2, stress, recovery_hr). Needs native RE (TN-b).
+   Until the decoder lands: transfer and store raw daily payloads (raw-payload store + reprocess, like Garmin).
+8. Live HR (A §7): outer 204 (generic master command, BleCmdPb.MasterSend/SlaveAck/SlaveNotify) / inner 205
+   (HrmBroadcastSwitch on/off, HrSample notifications); the vendor wiring is partly opaque → validate on a watch.
 
-| TODO | File trong driver | Trạng thái | Mức độ |
+## Tracks
+| id | owner | depends on | scope |
 |---|---|---|---|
-| Handshake / transport channel xác nhận | `CorosSession.kt:34` | NEEDS-REAL-WATCH | P0 |
-| History sync (steps, HR, sleep, SpO2, HRV, workouts) | `CorosDriver.kt:26` | NEEDS-REAL-WATCH | P0 |
-| Command ID (`BleCmdDefPb$CMD_E`) thực | — | NEEDS-REAL-WATCH | P0 |
-| UUID service nào dùng cho model nào | `CorosUuids.kt` | PARTIAL | P1 |
-| Thứ tự bond/handshake | `CorosDriver.kt` | PARTIAL | P1 |
-| UUID 4 (`c7be000x`) có phải BLE service không | `CorosUuids.kt` | PARTIAL | P2 |
-| Partner SDK AIDL (`ICRSPartnerBleService`) | — | RESOLVED (not to implement) | — |
+| T0 | wearable-driver-engineer | — | honesty fix (running): no HISTORY_SYNC, Vietnamese user errors |
+| TD | DeepSeek | — | docs: merge A+B into docs/protocols/COROS_DEVICE_PROTOCOL.md, this plan into COROS_IMPLEMENTATION_BRIEF.md, fix stale evidence, log D-113 |
+| TN-a | DeepSeek | — | Java helpers for TT: bond_id hash (je.b.a), timezone bytes (d1.d/d1.f), checksum/countdown details, cmd 140/8/176/163 payloads → spec/A2_helpers.md |
+| TN-b | DeepSeek + Ghidra | — | native daily grammar + block-191 framing → spec/C_daily_native.md (+ test vectors) |
+| TP | wearable-driver-engineer | T0 | :driver:coros-proto (kotlin-jvm + Wire), own minimal .proto subset, round-trip tests |
+| TT | wearable-driver-engineer | T0, TN-a | transport, framing, dispatcher, bind (unbound watches), auth-state errors, time sync, device info/battery, live HR, link requirements |
+| TS | wearable-driver-engineer | TT, TP | sync engine 186/124/125 + CRCs + resume + incremental state, sport decoding (128/129/GPS/HR, 191 when C lands), raw daily storage, hold-back flag |
+| TDD | wearable-driver-engineer | TS, TN-b | daily decoder (steps, HR, sleep, HRV, SpO2, stress, calories) + reprocess stored raw daily |
+| TE | e2e-flows | TS | virtual COROS watch + E2E flows (capabilities, sync progress, workouts, daily) |
+| TR | Opus | each track | review diff, rerun checks, commit per track on branch coros-ble-sync |
+| GO | user + real watch | all | unbound watch: bind → time → sync sport + daily → compare with COROS app → flip release flag per slice |
 
-**Counts: RESOLVED = 1 (xác nhận không làm), PARTIAL = 3, NEEDS-REAL-WATCH = 3**
+Hold-back flag (D-112): history sync (HISTORY_SYNC capability + sync path) is on in debug builds only; release turns
+on per slice after a byte-for-byte check against a real watch or HCI capture.
 
----
+## Rules for every agent brief
+- Do not read docs/ or raw dumps (rea-output/coros/jadx-recovered, recovered_*.dex, native/). Use the distilled
+  spec files in rea-output/coros/spec/. Missing detail → `claude-deepseek -p "<question>"` (repo root,
+  `--permission-mode bypassPermissions < /dev/null`).
+- Never guess a value: every constant/layout cites its spec section and tag ([V]/[I]) in KDoc; unknowns become a
+  clearly marked TODO and a safe failure.
+- No vendor secrets (keyType 1 AES material), no verbatim copies of decompiled code; reimplement from the spec.
+- Verify: `export JAVA_HOME=/opt/homebrew/opt/openjdk@21; ./gradlew :<module>:testDebugUnitTest :<module>:lintDebug
+  assembleDebug`; confirm the test-result XML. Do not commit; report files, tests, decisions.
 
-## 1. NEEDS-REAL-WATCH — cần HCI snoop log hoặc thiết bị thật
-
-### 1.1 BLE transport channel và handshake (P0)
-
-**Trạng thái:** NEEDS-REAL-WATCH
-
-**Những gì đã biết [V]:**
-- Có 4 họ UUID service tuỳ biến:
-  - `6E400001/02/03-B5A3-F393-E0A9-77656C6F6F70` ("weloop" NUS)
-  - `6E400001/02/03-B5A3-F393-E0A9-77757C7F7F70` (hậu tố không rõ)
-  - `6E400001/02/03-B5A3-F393-E0A9-E50E24DCCA9E` (NUS chuẩn Nordic)
-  - `ADF70001/02/03-6B99-45E9-98E6-DF67A4C3D291` (tiền tố ADF7, không rõ nguồn gốc)
-  - Nordic DFU: `00001530/31/32-1212-EFDE-1523-785FEABCD123` (OTA firmware)
-- Có 4 UUID thứ 5 (`c7be000x`) nhưng không có bằng chứng là BLE GATT service → KHÔNG dùng
-- App dùng `BleAdvertisedData` tự parse gói quảng bá (không chỉ dùng OS ScanFilter)
-- Tên quảng bá bắt đầu "COROS " (đã xác minh đủ danh sách model — xem `device-names.md`)
-
-**Chưa biết:**
-- UUID nào trong 4 họ trên là service thực sự quảng bá trong advertisement (vs chỉ có sau discoverServices)
-- Characteristic nào là RX (phone writes) vs TX (watch notifies) trong service 3-characteristic
-- Giá trị MTU thực app yêu cầu (driver dùng 247 — đây là giá trị Zepp, có thể sai)
-- Frame format của packet bọc ngoài protobuf (CRC16 vs CRC32 vẫn chưa rõ; `PACTYP_CRC16/32` không phải bằng chứng BLE — xem ghi chú 2026-11-08; offset của header fields)
-- Trình tự bond: trước hay sau mở GATT channel; `YfBtSystemBondAuth` gửi/nhận byte gì
-
-**Việc cần làm khi có HCI snoop log:**
-1. Lọc ATT write (handle của từng service 3-characteristic) → xác định UUID service thật
-2. Xem ai ghi (phone writes char 2 → watch) và ai notify (watch notifies char 3 → phone) → map RX/TX
-3. Đo MTU negotiation packet
-4. Xem 4-5 byte đầu của mỗi write/notify: nếu trông random thì có mã hoá ở tầng ứng dụng; nếu có
-   pattern rõ (ví dụ byte đầu luôn 0x03/0x05, 2 byte tiếp = length) thì đây là frame header
-5. Xem khoảng thời gian giữa write và notify tương ứng → thời gian round-trip, gợi ý ACK/no-ACK
-
-**Ảnh hưởng tới driver:**
-- `CorosSession.kt:34` — TODO chính cho toàn bộ transport channel
-- `CorosUuids.kt` — cần cập nhật `VENDOR_SERVICES` và xác định RX/TX characteristic
-
----
-
-### 1.2 History sync — command IDs và data format (P0)
-
-**Trạng thái:** NEEDS-REAL-WATCH (command ID thực), PARTIAL (data schema)
-
-**Những gì đã biết [V]:**
-- Sync hàm: `getDailyData(startTime?)`, `getSleepData`, `getHrvStatus`, `getHrvsCount`,
-  `getDynamicHeartRate` (gọi sau `getDailyData` nếu "new protocol")
-- Data types synced: `SYN_FILE_TYPE_DAILY_RECORD`, `SYN_FILE_TYPE_SPORT`, `SYN_FILE_TYPE_SYSLOG_RECORD`
-- Protobuf schemas (tên message): `DailySleep`, `DailyHrmInfo`, `DailySummaryInfo`, `HrvInfo`, `HrvItem`,
-  `PPGHrvInfo`, `DailyStress`, `SportSummaryPb`, `SportItemPb`, `SportLapPb`
-- Có cơ chế cache (Room `bt_cache`: `cmd`, `dataIndex`, `dataGroup`, `stopCode`, `receivedCmdBytes`)
-- `BleCmdPb.MasterSend` = phone→watch, `SlaveAck`/`SlaveNotify` = watch→phone
-- `SUPPORT_COMMON_PB_CMD` kiểm tra capability negotiation trước khi gửi
-- `TransactionStopCode` có: `success2`, `errorDataFormat`, `YfBtStopCode.errorUnsupportedCmd`
-
-**Phân nhánh "old" vs "new" protocol [V]:**
-```
-old: getDailyData → onYfBtRequestStop
-new: getDailyData → getDynamicHeartRate → ...
-```
-Chưa biết cách phân biệt new/old tại GATT layer.
-
-**Chưa biết:**
-- Giá trị số nguyên của `BleCmdDefPb$CMD_E` cho từng lệnh (đây là thông tin tối thiểu cần có để
-  gửi request lên đồng hồ)
-- Layout byte thực của payload cho mỗi lệnh request
-- Cách truyền tham số "từ ngày nào" cho `getDailyData`/`getSleepData` (timestamp int32? happenDay int?)
-- Nghĩa thực của `SYN_FILE_TYPE_*_VALUE` (giá trị enum số)
-- Phân trang: `dataIndex`/`dataGroup` trong `bt_cache` cho thấy dữ liệu có thể trả về nhiều phần — cơ
-  chế "xin phần tiếp theo" chưa rõ
-
-**Việc cần làm khi có HCI snoop log:**
-1. Identify packet ngay sau bond/handshake — đây là request đầu tiên của sync flow
-2. Decode protobuf bytes bằng `protoc --decode_raw` (không cần schema, chỉ cần raw protobuf bytes):
-   field number và values tiết lộ command ID và tham số
-3. Map `BleCmdDefPb.CMD_E` values từ field 1 (CMD field) của `MasterSend`
-4. Đối chiếu với response `SlaveAck`/`SlaveNotify` để hiểu response schema
-
-**Test byte vectors (khi có thực):** Để lại trống — điền bằng `protoc --decode_raw <hex>` trên log thực.
-
-**Ảnh hưởng tới driver:**
-- `CorosDriver.kt:26` — TODO chính cho sync
-- `CorosSession.sync()` hiện tại trả 0 bản ghi
-
----
-
-## 2. PARTIAL — có kiến trúc, thiếu giá trị thực
-
-### 2.1 UUID service nào dùng cho model nào (P1)
-
-**Trạng thái:** PARTIAL
-
-**Đã biết:** 4 họ UUID tuỳ biến + DFU (xem §3.2 protocol doc), tất cả [V] tồn tại trong DEX.
-
-**Giả thuyết hợp lý nhất [I]:**
-- `6E400001/02/03-…-77656C6F6F70` ("weloop") — model thế hệ cũ hơn (APEX 42/46mm, PACE, VERTIX 1?)
-- `6E400001/02/03-…-E50E24DCCA9E` (NUS chuẩn) — model dùng module Nordic mặc định
-- `ADF70001/02/03-…-DF67A4C3D291` — model khác (APEX 2 Pro? VERTIX 2?) hoặc thiết bị phụ kiện
-- DFU (`00001530/31/32`) — dùng khi OTA firmware (mọi model)
-- `c7be000x-…` — không rõ, tạm thời không dùng
-
-**Việc cần làm:**
-1. `discoverServices` trên COROS PACE 2/APEX 2/VERTIX 2 → xem service nào xuất hiện
-2. Xem gói quảng bá có Service UUIDs trong Complete List of 128-bit UUIDs (AD type 0x07) không
-
-**Ảnh hưởng tới driver:** `CorosUuids.VENDOR_SERVICES` và nhận diện trong `CorosDriver.recognize()`
-
----
-
-### 2.2 Thứ tự bond và handshake (P1)
-
-**Trạng thái:** PARTIAL
-
-**Đã biết [V]:**
-- App lắng nghe `ACTION_BOND_STATE_CHANGED` → có bond OS
-- `YfBtSystemBondAuth`, `YfBtAuth`, `YfBtAuthState`, `YfBtParamAuth` — 4 lớp liên quan auth
-- `YfBtConnector.recovery.domain.model.{ManualRebindReason, GattState, ProbeResult}` → có recovery state machine
-- Protocol version2 (`GattCallbackV2`) là version hiện tại
-
-**Giả thuyết [I]:** Bond trước handshake GATT (giống Garmin), sau đó `YfBtSystemBondAuth` gửi một
-confirmation command qua `blecmd` channel (không phải ECDH key exchange như Zepp).
-
-**Chưa biết:** Bytes cụ thể mà `YfBtSystemBondAuth` gửi/nhận.
-
----
-
-## 3. RESOLVED (không triển khai trong driver hiện tại)
-
-### 3.1 COROS Partner SDK AIDL
-
-**Trạng thái:** RESOLVED — quyết định không triển khai (xem D-106 trong `docs/DECISIONS.md`)
-
-**Lý do:** Cần đăng ký đối tác với COROS, phụ thuộc app COROS luôn chạy, ngoài phạm vi driver BLE
-trực tiếp. Ghi nhận làm phương án B tương lai nếu sản phẩm muốn tích hợp chính thức.
-
-**Thông tin kỹ thuật đủ để implement khi cần:**
-- Service: `com.yf.smart.weloopx.module.partnersdk.ui.service.CRSPartnerBleService`
-- Intent action bind: `com.coros.partner.ble.BIND_SERVICE`
-- Wake activity: `com.coros.partner.ble.WAKE_SERVICE`
-- AIDL: `com.coros.partner.ble.ICRSPartnerBleService` / `ICRSPartnerBleCallback`
-- Auth: `PartnerAuthRepo.NetAuthRequest`/`NetRevokeRequest` → cloud COROS API, cần `BizPublicKey`
-
----
-
-## 4. Features app COROS hỗ trợ mà driver hiện KHÔNG có
-
-### 4.1 OTA Firmware Update qua BLE (Nordic DFU)
-- `FirmwareUpgradeBleRunner` với state machine: `preSync`, `startTransferFirmware`, `retrySendFirmware`
-- UUID: Nordic DFU (`00001530/31/32`) đã có trong `CorosUuids.kt`
-- Rủi ro cao (có thể brick thiết bị); không triển khai (D-803)
-
-### 4.2 OTA qua WiFi
-- `WifiOtaReadyResult`, `YfBtResultOtaStatus` → app cũng hỗ trợ firmware update qua WiFi
-- Không liên quan BLE driver
-
-### 4.3 Live Track GPS
-- `BleLiveTrackDeviceController` — gửi vị trí live tracking qua BLE trong khi tập
-- Cần biết command ID và payload format; không triển khai
-
-### 4.4 Weather sync (phone→watch)
-- `WeatherAppCache` với `DeviceSendTimestamp` map → app gửi dữ liệu thời tiết xuống đồng hồ
-- Đây là phone→watch (downstream), không phải đồng bộ dữ liệu sức khoẻ
-
-### 4.5 WiFi management
-- `SUB_CMD_WIFI_CONNECT_STATE`, `SUB_CMD_GET_SAVED_WIFI_LIST`, `SUB_CMD_WIFI_SET_PWD` → quản lý WiFi
-  đồng hồ qua BLE (thêm mạng WiFi, kết nối)
-- Ngoài phạm vi sức khoẻ
-
-### 4.6 Watch face transfer
-- State machine: `SEND_WATCH_PANEL_META`, `STATE_WAITING_RESPONSE`, `STATE_WARTING_SEND_DATA`,
-  `STATE_AFTER_SENDING_FRAME_META`, `TotalNumFrame`, `STATE_SENDING_OVER`
-- Mô hình: header meta + N frames + ack từng frame + confirm kết thúc
-- Không triển khai (D-803)
-
-### 4.7 Voice notes sync
-- `SYN_FILE_TYPE_VOICE_NOTE` — đồng bộ ghi âm giọng nói (Opus format, xem `libw4-jni.so`)
-- Ngoài phạm vi sức khoẻ
-
----
-
-## 5. Khuyến nghị cho engineer
-
-### Thứ tự ưu tiên khi có HCI snoop log:
-
-1. **P0**: Xác nhận UUID service (service nào, char nào RX/TX, có trong advertisement không)
-   → Sửa `CorosUuids.kt` + `CorosDriver.recognize()`
-
-2. **P0**: Parse 10-20 packet đầu để decode frame format và command IDs
-   ```bash
-   # Chạy trên máy local với bytes từ Wireshark
-   printf '<hex bytes>' | xxd -r -p | protoc --decode_raw
-   ```
-   → Điền command ID vào implementation
-
-3. **P0**: Implement transport channel trong `CorosSession`:
-   ```kotlin
-   // Khung tổng thể cần implement (layout thực chờ HCI log):
-   // 1. Subscribe notify characteristic (UUID tuỳ)
-   // 2. Gửi BleCmdPb.MasterSend với CMD_E = getDailyData, startTime = lastSync
-   // 3. Nhận SlaveAck → extract payload → parse DailySummaryInfo proto
-   // 4. Tiếp tục với getDynamicHeartRate nếu "new protocol"
-   // 5. Lặp cho sleep, HRV
-   ```
-
-4. **P1**: Implement history sync cho `SYN_FILE_TYPE_DAILY_RECORD`:
-   - Map `DailySummaryInfo` → `HealthRecord.{Steps, HeartRate, SpO2, Stress, HRV}`
-   - Map `DailySleep` / `SleepSummary` → `HealthRecord.Sleep`
-
-5. **P2**: Implement sport sync cho `SYN_FILE_TYPE_SPORT`:
-   - Request FIT file, write to temp file, hand off to Garmin FIT SDK parser
-   - Map `SportSummaryPb` / `SportItemPb` / `SportLapPb` → `WorkoutRecord`
-
-### Hướng lấy HCI snoop log:
-
-```
-Android: Settings → Developer options → Bluetooth HCI snoop log → ON
-  → Ghép đôi + sync COROS 1 lần → Settings → Developer options → Bluetooth HCI snoop log → OFF
-  → adb bugreport → unzip → rar extract btsnoop_hci.log
-  → Mở Wireshark, filter: btatt (ATT protocol)
-  → Lọc theo ATT handle của service UUID → xem Write + Notify pairs
-```
-
-### Không làm (xác nhận):
-
-- Không crack/unpack shell DEX (`libzgrge.so`) — D-101
-- Không triển khai Partner SDK AIDL — D-106  
-- Không làm OTA/firmware push — D-803
-- Không làm watch face transfer — D-803
+## Run state (2026-11-28 21:45) — read this first after a compaction
+Scratchpad: /private/tmp/claude-501/-Users-Apple-Documents-Projects-noattoan-unified-health-app/f19a57c8-c832-4472-892e-4ac7674f1ed6/scratchpad/
+- Branch `coros-ble-sync` (from main 1c05112fb): 0d9a309c8 rules + D-111/D-112; 900c57958 T0 honesty fix (21/21 tests).
+- Running: TN-a (DeepSeek → rea-output/coros/spec/A2_helpers.md, log TN-a.log); TN-b (DeepSeek + Ghidra →
+  spec/C_daily_native.md, log TN-b.log); TD (DeepSeek docs edits + D-113, log TD.log); TP (Sonnet wearable-driver-engineer,
+  brief TP_brief.md).
+- Next steps:
+  1. TD done → review `git diff -- docs/` (protocol doc, brief, evidence fixes, D-113) → commit.
+  2. TP done → review diff, run `:driver:coros-proto:test assembleDebug`, commit.
+  3. TN-a done → dispatch TT (wearable-driver-engineer, brief TT_brief.md); if TP is not merged yet, TT uses a local
+     encoder (the brief covers it).
+  4. TT + TP done → review, checks, commit → write TS brief (sync engine 186/124/125 + JAMCRC/CRC16 + resume +
+     incremental state, sport decoding 128/129/GPS/HR (+191 when C lands), raw daily payload storage + reprocess,
+     hold-back flag: HISTORY_SYNC only in debug) from findings 5–7 and spec B → dispatch.
+  5. TN-b done → write TDD brief (daily decoder + reprocess) → dispatch after TS.
+  6. TS done → TE (e2e-flows): virtual COROS watch + flows.
+  7. Every track: review diff, rerun checks, commit on coros-ble-sync. Merge to main only when the user asks.
+- User (2026-11-28): build everything first; the user verifies on a real watch at the end (GO gate). Do not ask
+  about hardware again. Whenever a detail is unclear, ask DeepSeek a specific question — never guess.

@@ -45,8 +45,15 @@ COROSRNUtil
 
 ## Dùng trong driver
 
-`CorosUuids`/`CorosDriver` dùng tập con **không mơ hồ** của danh sách trên để so khớp tiền tố tên quảng
-bá: mọi tên bắt đầu bằng `COROS ` hoặc `COROS_` (tiền tố chung, bao trùm toàn bộ danh sách), cộng thêm
-`VERTIX`/`APEX` không tiền tố (phòng trường hợp tên quảng bá rút gọn, ví dụ Garmin driver cũng chấp
-nhận tên model không kèm "Garmin"). Không dùng các mã ngắn mơ hồ một mình (`B13`, `M1`, `S501`…) vì dễ
-trùng với thiết bị hãng khác.
+`CorosDriver` chỉ so khớp tiền tố `COROS` (`NAME_PREFIXES = ["COROS"]`, xem
+`driver/coros/src/main/kotlin/com/unified/health/driver/coros/CorosDriver.kt`): mọi tên trong bảng trên
+đều bắt đầu bằng `COROS ` hoặc `COROS_`, và tiền tố chung này bao trùm toàn bộ danh sách. App COROS gốc
+nhận diện thiết bị bằng bảng tên `YfBtDeviceType`: chuẩn hoá tên (bỏ hậu tố serial dạng ` <hex>`) rồi
+so khớp danh sách prefix/model theo từng type [V]
+`rea-output/coros/jadx-recovered/dex9/sources/com/yf/lib/bluetooth/protocol/YfBtDeviceType.java:73-220`.
+Driver **không** chấp nhận tên model trần `VERTIX`/`APEX` — các từ đó dễ trùng với thiết bị hãng khác;
+chỉ tên bắt đầu bằng `COROS` mới được tính điểm `NAME`.
+
+> **Sửa 2026-11-28:** đoạn cũ nói driver cũng nhận `VERTIX`/`APEX` không tiền tố — không đúng với code
+> hiện tại (`CorosDriver.NAME_PREFIXES = ["COROS"]`). Lý do ban đầu (bắt chước driver Garmin) không còn
+> áp dụng; bảng nhận diện của app gốc nằm ở `YfBtDeviceType` như trên.

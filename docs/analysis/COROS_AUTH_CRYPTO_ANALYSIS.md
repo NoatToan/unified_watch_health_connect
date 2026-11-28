@@ -1,3 +1,5 @@
+> **Superseded by docs/protocols/COROS_DEVICE_PROTOCOL.md (D-111, 2026-11-28).**
+
 # COROS auth — evidence-limited analysis
 
 Status: 2026-11-08. Scope: COROS 4.11.8 Android app (shell-wrapped APK). Evidence is **strings/class

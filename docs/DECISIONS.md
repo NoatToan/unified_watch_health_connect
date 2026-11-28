@@ -259,6 +259,18 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   Lý do: cả 3 giọng ngoài đồng thuận rủi ro lớn nhất là "sync chạy nhưng ra số sai" và bind có thể cần cloud; Architect
   đổi khuyến nghị codec (NanoProto → Wire) và tách sửa lỗi production ra trước vì 3/3 giọng cùng chỉ ra.
 
+- **D-113** · 2026-11-28 · Cổng bind/auth COROS + sửa giả định link — **Chốt** (cổng), **Tạm** (bond/MTU)
+  Cổng 1 của D-112 qua có điều kiện: BLE không có token cloud; CONNECT_BOND 0xA5 (17 byte, `bond_id` = hash một user id
+  cục bộ) với đồng hồ chưa liên kết trả SUCCESS mà không cần khoá. Đồng hồ đang liên kết app COROS đòi auth 0xC4:
+  keyType 0 cần khoá RSA tài khoản COROS (chỉ khi người dùng tự cung cấp, ngoài v1), keyType 1 dùng khoá AES nằm trong
+  `libw4-jni` (cấm, D-004). v1 hỗ trợ đồng hồ đã huỷ liên kết hoặc đã đặt lại; trạng thái BOND_BY_OTHER/UN_AUTH/
+  AUTH_FAILED báo người dùng huỷ liên kết trong app COROS hoặc đặt lại đồng hồ. Sửa D-105: đường V2 của app không gọi
+  `createBond` → `bond = false` cho V2 (Tạm, chờ đồng hồ thật). MTU: app không gọi `requestMtu`; N = 20 mặc định,
+  N = `ble_mtu*20` khi version ≥ 3 → driver làm đúng như vậy thay cho MTU 247 (Tạm). Daily record (index 5) là định
+  dạng nhị phân riêng do native `libw4-jni` parse → cần RE native (track TN-b); trong lúc chờ, lưu payload thô để
+  reprocess. Plan chi tiết: `docs/protocols/COROS_IMPLEMENTATION_BRIEF.md`.
+  Lý do: chốt cổng auth trước khi đầu tư codec (D-112), theo bằng chứng file:line trong spec A §4.
+
 ## E2E / UI
 
 - **D-201** · 2026-11-06 · Mock provider / build — **Chốt**

@@ -144,9 +144,16 @@ Ngoài các hằng đã biết, lần phân tích này tìm thêm:
 PACTYP_CRC16    ← packet type có CRC16
 PACTYP_CRC32    ← packet type có CRC32
 ```
-→ Giao thức hỗ trợ **hai loại checksum** khác nhau cho các loại packet khác nhau (hoặc thiết bị khác
+~~→ Giao thức hỗ trợ **hai loại checksum** khác nhau cho các loại packet khác nhau (hoặc thiết bị khác
 nhau). Tên `PACTYP_*` gợi ý đây là giá trị trong trường "packet type" của frame header, không phải cờ
-độc lập.
+độc lập.~~
+
+> **Đính chính 2026-11-28.** Kết luận gạch ngang ở trên **sai**: `PACTYP_CRC16`/`PACTYP_CRC32` thuộc
+> enum packet-type của **Opus audio** (cùng nhóm `PACTYP_AUDIOSCENEINFO`, `PACTYP_LOUDNESS`,
+> `PACTYP_MPEGH3DACFG`), không liên quan tới frame BLE. Bằng chứng CRC thật của tầng BLE/sync là
+> `block_crc32` trong `syn_info.proto`, CRC32-JAMCRC và CRC16-CCITT-FALSE trong `uc.f1`, cùng các hằng
+> `CRC16_FIELD_NUMBER`/`CRC_FIELD_NUMBER`; xem `docs/analysis/COROS_CONNECTION_ANALYSIS.md` §4.8 và
+> spec mới `docs/protocols/COROS_DEVICE_PROTOCOL.md` §8.5. Giữ dòng cũ (gạch ngang) chỉ để lưu lịch sử.
 
 ---
 

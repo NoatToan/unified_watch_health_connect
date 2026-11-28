@@ -1,3 +1,5 @@
+> **Superseded by docs/protocols/COROS_DEVICE_PROTOCOL.md (D-111, 2026-11-28).**
+
 # COROS connection/session analysis — 4.11.8 (shell-blocked evidence)
 
 Scope: `com.yf.smart.coros.dist` 4.11.8 (`rea-output/coros/coros-4.11.8.apk`). The real DEX is stripped from `classes.dex` (30 shell classes), so there are **no method bodies, byte layouts or
