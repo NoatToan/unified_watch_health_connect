@@ -271,6 +271,19 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   reprocess. Plan chi tiết: `docs/protocols/COROS_IMPLEMENTATION_BRIEF.md`.
   Lý do: chốt cổng auth trước khi đầu tư codec (D-112), theo bằng chứng file:line trong spec A §4.
 
+- **D-114** · 2026-11-28 · `:driver:coros-proto` (Wire) — **Chốt**
+  Module Kotlin/JVM thuần, sinh code bằng Square Wire 7.2.2 qua plugin Gradle chính thức (bản stable mới nhất;
+  8.0.0-alpha01 bỏ qua vì pre-release), từ `.proto` do chúng ta tự viết (package `com.unified.health.driver.coros.proto`):
+  envelope MasterSend/SlaveAck/SlaveNotify, HrmBroadcastSwitch/HrSample, header sync (SynBlockHeader, SynFileInfo,
+  SynRecordInfo, ForceOverrideMark, LastSyncHeader), SportSummaryPb/SportLapPb. Số field và wire type khớp chính xác
+  schema đã khôi phục (DeepSeek đọc từ descriptor, không suy từ getter). Phát hiện: SportSummaryPb/SportLapPb không có
+  field theo tên mà là túi `map<uint32 FieldType, FieldValue>` (oneof int32/int64/uint32/uint64/double/float/bool/string
+  + data_type/unit_type/scale) — giữ nguyên bảng giá trị `FieldType` (132 mục) như dữ kiện giao diện cần để đọc túi field.
+  Đổi tên 3 field (`header`→`block_header(s)`, `data`→`fields`) để tránh va chạm tên kiểu entry của map trong Wire
+  (sinh thuộc tính Kotlin có hậu tố `_`); số field/wire type không đổi. Tên message giữ giống hãng vì không xuất hiện
+  trên dây và dễ đối chiếu bằng chứng.
+  Lý do: theo D-112 (codegen thay vì tự giải mã tay), tránh lỗi kiểu dữ liệu (uint32/sint32/packed) khi giải mã.
+
 ## E2E / UI
 
 - **D-201** · 2026-11-06 · Mock provider / build — **Chốt**
