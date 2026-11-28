@@ -47,7 +47,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (`OpenFreshGatt → Connecting → DiscoverServices → InitializeProtocol → Ready`) and records a
  * [CorosCaptureSnapshot] before `InitializeProtocol`. If the device exposes a vendor transport but
  * no usable SIG service, or when `sync()` would need vendor history data, the session fails with
- * [CorosCaptureNeededException] rather than guessing command bytes.
+ * [CorosCaptureNeededException] rather than guessing command bytes — its `message` is short,
+ * user-facing Vietnamese text; the developer capture recipe is logged separately (see
+ * [logCaptureNeeded]), never put in the message the UI shows.
  *
  * TODO(coros-protocol): replace with a real transport once the custom "UART-over-BLE" service
  * (`CorosUuids.WELOOP_UART_*`/`ADF7_*`) and the `BleCmdPb` Master/Slave framing are confirmed against
@@ -92,13 +94,20 @@ internal class CorosSession(
     override val liveHeartRate: Flow<HealthRecord.HeartRate> =
         if (heartRateMeasurement != null) _liveHeartRate.asSharedFlow() else emptyFlow()
 
+    /**
+     * Declares only the capabilities this driver can back today. [DeviceCapability.HISTORY_SYNC] is
+     * deliberately never added here, even when `0x2A37` is present: the proprietary
+     * `com.yf.coros.blecmd` channel is unimplemented (see the class doc), so [sync] always fails for
+     * a watch that actually needs it for history. D-103 in `docs/DECISIONS.md`: a driver must not
+     * declare a capability it cannot back. `0x2A19` only backs [DeviceCapability.BATTERY_LEVEL];
+     * `0x2A37` only backs [DeviceCapability.LIVE_HEART_RATE] (and the buffer [sync] can drain).
+     */
     override val capabilities: Set<DeviceCapability> = buildSet {
         if (gatt.findCharacteristic(StandardUuids.BATTERY_LEVEL, StandardUuids.BATTERY_SERVICE) != null) {
             add(DeviceCapability.BATTERY_LEVEL)
         }
         if (heartRateMeasurement != null) {
             add(DeviceCapability.LIVE_HEART_RATE)
-            add(DeviceCapability.HISTORY_SYNC)
         }
     }
 
@@ -178,10 +187,11 @@ internal class CorosSession(
 
     private suspend fun initializeProtocol(token: ProtocolAttemptToken, diagnostics: CorosCaptureSnapshot) {
         if (diagnostics.vendorProtocolPresent && !diagnostics.sigBaselinePresent) {
-            throw CorosCaptureNeededException(
+            logCaptureNeeded(
                 diagnostics,
                 "connecting to a device that exposes only the COROS vendor transport",
             )
+            throw CorosCaptureNeededException(CONNECT_UNSUPPORTED_MESSAGE, diagnostics)
         }
         if (!stateMachine.isCurrent(token)) return
         val measurement = heartRateMeasurement ?: run {
@@ -226,14 +236,15 @@ internal class CorosSession(
     /**
      * Only hands over heart-rate samples buffered since the previous call (when the SIG Heart Rate
      * service is present). On a watch that exposes a COROS vendor transport, history sync needs the
-     * proprietary channel this driver does not implement yet: fail with the capture request instead
-     * of silently returning zero records. See the class doc.
+     * proprietary channel this driver does not implement yet: fail honestly instead of silently
+     * returning zero records, with a short user-facing message (see [CorosCaptureNeededException]).
      */
     override suspend fun sync(request: SyncRequest, sink: HealthRecordSink, progress: SyncProgress): Int {
         progress.report(0f, "Đang kiểm tra giao thức đồng hồ...")
         val diagnostics = captureDiagnostics()
         if (diagnostics.vendorProtocolPresent) {
-            throw CorosCaptureNeededException(diagnostics, "history sync")
+            logCaptureNeeded(diagnostics, "history sync")
+            throw CorosCaptureNeededException(SYNC_UNSUPPORTED_MESSAGE, diagnostics)
         }
         progress.report(0.5f, "Đang lấy dữ liệu nhịp tim đã ghi...")
         val batch = bufferLock.withLock { buffer.toList().also { buffer.clear() } }
@@ -270,10 +281,28 @@ internal class CorosSession(
     private companion object {
         const val TAG = "CorosSession"
 
-        /** ~2.5 hours at one sample per second, matching `StandardProfileSession`. */
+        /**
+         * 10,000 samples at 1 Hz is about 2.8 hours of buffered heart rate — this session's own
+         * bound. It is sized independently of `StandardProfileSession`'s `StandardSampleStore`,
+         * which buffers 20_000 samples instead (`StandardSampleStore.DEFAULT_CAPACITY`); the two
+         * numbers do not "match" each other, they were just both chosen as round figures.
+         */
         const val MAX_BUFFERED = 10_000
 
         /** Initial attempt plus one bounded retry; no vendor retry count is recoverable. */
         const val MAX_PROTOCOL_ATTEMPTS = 2
+
+        /**
+         * Shown verbatim to the user (`DevicesViewModel` renders `exception.message` as-is): short,
+         * Vietnamese, and free of developer diagnostics. The UUIDs/HCI-snoop-log recipe a developer
+         * needs instead goes through [logCaptureNeeded] under the "CorosCapture" tag.
+         */
+        const val SYNC_UNSUPPORTED_MESSAGE = "Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này."
+
+        /**
+         * Same rule as [SYNC_UNSUPPORTED_MESSAGE]: short, Vietnamese, no developer diagnostics. Used
+         * for the "vendor transport only, no SIG baseline" connect-time failure.
+         */
+        const val CONNECT_UNSUPPORTED_MESSAGE = "Chưa kết nối được đồng hồ COROS này trong phiên bản hiện tại."
     }
 }

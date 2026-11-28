@@ -175,25 +175,41 @@ internal object CorosCaptureProbe {
 }
 
 /**
- * Raised when the device needs the proprietary `com.yf.coros.blecmd` / `BleCmdPb` channel and its
- * byte layout is unknown (protocol doc §0/§6/§9). The message is deliberately actionable: it names
- * every observed UUID and points at a Bluetooth HCI snoop log, the cheapest way to recover framing,
- * command ids and the bond/handshake order ([COROS_CONNECTION_ANALYSIS.md] §5).
+ * Raised when the device needs the proprietary `com.yf.coros.blecmd` / `BleCmdPb` channel and this
+ * driver cannot speak it (no command ids or frame layout are recoverable from the hardened 4.11.8
+ * APK; protocol doc §0/§6/§9).
+ *
+ * [message] is short, Vietnamese and safe to show verbatim in the UI — `DevicesViewModel` renders
+ * `exception.message` as-is, so it must never carry the developer-only capture recipe (observed
+ * UUIDs, HCI snoop log steps). That recipe is logged once per failure by [logCaptureNeeded] under
+ * the "CorosCapture" tag instead. [diagnostics] stays attached to the exception itself so a caller
+ * that already has it (tests, a future bug-report attachment) does not have to re-parse logcat.
  */
 internal class CorosCaptureNeededException(
+    message: String,
     val diagnostics: CorosCaptureSnapshot,
-    reason: String,
-) : WearableProtocolException(
-    "COROS capture needed: $reason requires the proprietary COROS BleCmdPb command channel, " +
-        "which this driver does not implement (no command ids or frame layout are recoverable from " +
-        "the hardened 4.11.8 APK). Capture a Bluetooth HCI snoop log while the official COROS app " +
-        "pairs and syncs once with this watch (Android Developer options -> Bluetooth HCI snoop log " +
-        "-> adb bugreport -> btsnoop_hci.log) and attach it to the COROS investigation. Evidence: " +
-        "docs/analysis/COROS_CONNECTION_ANALYSIS.md §5; docs/protocols/COROS_DEVICE_PROTOCOL.md §6, §9. " +
-        "Diagnostics: ${diagnostics.summary()}",
-)
+) : WearableProtocolException(message)
 
 /** Logs the snapshot once per session; keeps the full UUID set out of normal UI errors. */
 internal fun logCaptureDiagnostics(snapshot: CorosCaptureSnapshot) {
     Log.i("CorosCapture", "COROS capture diagnostics: ${snapshot.summary()}")
+}
+
+/**
+ * Logs the developer-facing capture recipe behind a [CorosCaptureNeededException]: the full
+ * snapshot plus the cheapest way to recover the proprietary framing, a Bluetooth HCI snoop log
+ * (`COROS_CONNECTION_ANALYSIS.md` §5; `COROS_DEVICE_PROTOCOL.md` §6, §9). Deliberately only a log
+ * line — never fold this into an exception `message`; see [CorosCaptureNeededException].
+ */
+internal fun logCaptureNeeded(snapshot: CorosCaptureSnapshot, reason: String) {
+    Log.w(
+        "CorosCapture",
+        "COROS capture needed ($reason): requires the proprietary COROS BleCmdPb command channel, " +
+            "which this driver does not implement (no command ids or frame layout are recoverable " +
+            "from the hardened 4.11.8 APK). Capture a Bluetooth HCI snoop log while the official " +
+            "COROS app pairs and syncs once with this watch (Android Developer options -> Bluetooth " +
+            "HCI snoop log -> adb bugreport -> btsnoop_hci.log) and attach it to the COROS " +
+            "investigation. Evidence: docs/analysis/COROS_CONNECTION_ANALYSIS.md §5; " +
+            "docs/protocols/COROS_DEVICE_PROTOCOL.md §6, §9. Diagnostics: ${snapshot.summary()}",
+    )
 }

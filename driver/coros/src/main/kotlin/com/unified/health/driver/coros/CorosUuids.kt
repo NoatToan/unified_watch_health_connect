@@ -46,7 +46,12 @@ internal object CorosUuids {
     val ADF7_CHAR_1: UUID = UUID.fromString("ADF70002-6B99-45E9-98E6-DF67A4C3D291")
     val ADF7_CHAR_2: UUID = UUID.fromString("ADF70003-6B99-45E9-98E6-DF67A4C3D291")
 
-    /** Nordic Semiconductor legacy DFU service/control-point/packet, used for firmware OTA (§3.2 [Ext]). */
+    /**
+     * Nordic Semiconductor legacy DFU service/control-point/packet. The UUID literals are [V]
+     * (string literals found in `classes.dex`, §3.2); that COROS actually uses this service for
+     * firmware OTA is [I] — inferred from the well-known Nordic DFU UUID convention, not confirmed
+     * against this watch.
+     */
     val NORDIC_DFU_SERVICE: UUID = UUID.fromString("00001530-1212-EFDE-1523-785FEABCD123")
     val NORDIC_DFU_CONTROL_POINT: UUID = UUID.fromString("00001531-1212-EFDE-1523-785FEABCD123")
     val NORDIC_DFU_PACKET: UUID = UUID.fromString("00001532-1212-EFDE-1523-785FEABCD123")

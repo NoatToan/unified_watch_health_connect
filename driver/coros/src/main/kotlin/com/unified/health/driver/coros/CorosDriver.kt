@@ -27,8 +27,11 @@ import javax.inject.Inject
  *
  * Session setup runs the explicit [CorosConnectionStateMachine] (`OpenFreshGatt → Connecting →
  * DiscoverServices → InitializeProtocol → Ready`, with `PrepareServiceRediscovery`) and logs a
- * [CorosCaptureSnapshot]. When the vendor channel is needed but unimplemented the session fails
- * with [CorosCaptureNeededException], whose message is the exact capture request for an HCI snoop log.
+ * [CorosCaptureSnapshot]. When the vendor channel is needed but unimplemented, the session fails
+ * with [CorosCaptureNeededException]: a short, user-facing Vietnamese message safe to show as-is in
+ * the UI, with the developer capture recipe (observed UUIDs, HCI snoop log steps) logged separately
+ * under the "CorosCapture" tag, never inside the exception message. For the same reason this driver
+ * never declares [com.unified.health.core.model.DeviceCapability.HISTORY_SYNC]: it cannot back it yet.
  */
 class CorosDriver internal constructor(
     private val capture: CorosCaptureRecorder,
@@ -40,11 +43,15 @@ class CorosDriver internal constructor(
     override val vendor = WearableVendor.COROS
 
     /**
-     * Bond before talking to the device (protocol doc §2.4 [V]: the app listens for
-     * `ACTION_BOND_STATE_CHANGED`, and a dedicated `YfBtSystemBondAuth` class name ties auth to OS
-     * bonding). MTU 247 is an unverified default (§3.3 [I]), not a value read from the app.
+     * Uses OS-level bonding [V] (protocol doc §2.4: the app listens for `ACTION_BOND_STATE_CHANGED`,
+     * and a dedicated `YfBtSystemBondAuth` class name ties auth to OS bonding) — that a bond happens
+     * is verified. Whether it happens *before* or *after* the protocol handshake is NOT verified: no
+     * surviving string orders the two, so `bond = true` only guarantees a bond somewhere in the flow,
+     * not that it precedes anything else. MTU 247 is an unverified default (§3.3 [I]), not a value
+     * read from the app.
      *
-     * D-105 in `docs/DECISIONS.md`: **Tạm** — needs confirmation on real hardware.
+     * D-105 in `docs/DECISIONS.md`: **Tạm** — bond-vs-handshake ordering needs confirmation on real
+     * hardware.
      */
     override val linkRequirements = LinkRequirements(bond = true, mtu = REQUESTED_MTU)
 

@@ -44,7 +44,7 @@ class CorosCaptureDiagnosticsTest {
     }
 
     @Test
-    fun `vendor-only device fails with a precise capture request`() = runTest {
+    fun `vendor-only device fails to connect with a short user-facing message, not a capture request`() = runTest {
         val driver = CorosDriver()
         rememberAdvertisement(driver, services = setOf(CorosUuids.WELOOP_UART_SERVICE))
         val gatt = FakeGattClient(
@@ -55,10 +55,20 @@ class CorosCaptureDiagnosticsTest {
 
         assertTrue("expected CorosCaptureNeededException, was $failure", failure is CorosCaptureNeededException)
         val message = failure!!.message!!
-        assertTrue(message.contains("HCI snoop log"))
-        assertTrue(message.contains("advertisedName=COROS PACE 2"))
-        assertTrue(message.contains("bond=bonded"))
-        assertTrue(message.contains("6E400001"))
+        // Bug 2: the developer capture recipe (UUIDs, HCI snoop steps) must only reach logcat, never
+        // the exception message `DevicesViewModel` shows verbatim to the user.
+        listOf("HCI", "UUID", "adb", "snoop").forEach { term ->
+            assertFalse(
+                "message leaked developer text '$term': $message",
+                message.contains(term, ignoreCase = true),
+            )
+        }
+        assertEquals("Chưa kết nối được đồng hồ COROS này trong phiên bản hiện tại.", message)
+        // The diagnostics a developer needs are still reachable off the exception itself, not just logcat.
+        val diagnostics = (failure as CorosCaptureNeededException).diagnostics
+        assertEquals("COROS PACE 2", diagnostics.advertisedName)
+        assertEquals(CorosBondState.BONDED, diagnostics.bondState)
+        assertTrue(diagnostics.summary().contains("6E400001"))
         // A capture-needed failure is deterministic: exactly one attempt is made.
         assertEquals(1, driver.connectionStateMachine.lastAttempt?.attempt)
         assertTrue(driver.connectionStateMachine.state.value is CorosConnectionState.PrepareServiceRediscovery)
@@ -101,7 +111,7 @@ class CorosCaptureDiagnosticsTest {
     }
 
     @Test
-    fun `sig battery still works but history sync asks for a capture`() = runTest {
+    fun `sig battery still works but history sync fails with a short user-facing message (no developer diagnostics)`() = runTest {
         val battery = characteristic(StandardUuids.BATTERY_SERVICE, StandardUuids.BATTERY_LEVEL, PROPERTY_READ)
         val vendor = characteristic(CorosUuids.WELOOP_UART_SERVICE, CorosUuids.WELOOP_UART_WRITE, PROPERTY_WRITE)
         val gatt = FakeGattClient(listOf(battery, vendor))
@@ -122,7 +132,14 @@ class CorosCaptureDiagnosticsTest {
         val diagnostics = (failure as CorosCaptureNeededException).diagnostics
         assertEquals("COROS PACE 2", diagnostics.advertisedName)
         assertEquals(CorosBondState.BONDED, diagnostics.bondState)
-        assertTrue(failure.message!!.contains("HCI snoop log"))
+        val message = failure.message!!
+        assertEquals("Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này.", message)
+        listOf("HCI", "UUID", "adb", "snoop").forEach { term ->
+            assertFalse(
+                "message leaked developer text '$term': $message",
+                message.contains(term, ignoreCase = true),
+            )
+        }
         session.close()
     }
 

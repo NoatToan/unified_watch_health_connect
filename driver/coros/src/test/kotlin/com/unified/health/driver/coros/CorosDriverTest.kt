@@ -5,6 +5,7 @@ import com.unified.health.core.ble.driver.SessionContext
 import com.unified.health.core.ble.driver.SyncRequest
 import com.unified.health.core.ble.gatt.GattCharacteristic.Companion.PROPERTY_NOTIFY
 import com.unified.health.core.ble.gatt.GattCharacteristic.Companion.PROPERTY_READ
+import com.unified.health.core.ble.gatt.GattCharacteristic.Companion.PROPERTY_WRITE
 import com.unified.health.core.ble.gatt.StandardUuids
 import com.unified.health.core.ble.scan.Advertisement
 import com.unified.health.core.model.DeviceCapability
@@ -15,6 +16,7 @@ import com.unified.health.core.testing.characteristic
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,13 +66,15 @@ class CorosDriverTest {
     }
 
     @Test
-    fun `session opportunistically forwards standard heart rate notifications`() = runTest {
+    fun `session opportunistically forwards standard heart rate notifications and sync drains them (SIG-only device)`() = runTest {
         val hrMeasurement = characteristic(StandardUuids.HEART_RATE_SERVICE, StandardUuids.HEART_RATE_MEASUREMENT, PROPERTY_NOTIFY)
         val gatt = FakeGattClient(listOf(hrMeasurement))
         val session = CorosSession(gatt, dispatcher = StandardTestDispatcher(testScheduler))
         session.start()
 
-        assertEquals(setOf(DeviceCapability.LIVE_HEART_RATE, DeviceCapability.HISTORY_SYNC), session.capabilities)
+        // No vendor transport on this device: HISTORY_SYNC must never be declared (D-103), even
+        // though the SIG Heart Rate service backs LIVE_HEART_RATE.
+        assertEquals(setOf(DeviceCapability.LIVE_HEART_RATE), session.capabilities)
         gatt.notify(hrMeasurement, byteArrayOf(0x00, 64))
         testScheduler.advanceUntilIdle()
 
@@ -78,6 +82,31 @@ class CorosDriverTest {
         val count = session.sync(SyncRequest(since = null), sink) { _, _ -> }
         assertEquals(1, count)
         assertEquals(listOf(64), sink.ofType<HealthRecord.HeartRate>().map { it.bpm })
+        session.close()
+    }
+
+    @Test
+    fun `sync fails with a short user-facing message and no developer diagnostics when the vendor transport is present`() = runTest {
+        val battery = characteristic(StandardUuids.BATTERY_SERVICE, StandardUuids.BATTERY_LEVEL, PROPERTY_READ)
+        val vendor = characteristic(CorosUuids.WELOOP_UART_SERVICE, CorosUuids.WELOOP_UART_WRITE, PROPERTY_WRITE)
+        val gatt = FakeGattClient(listOf(battery, vendor))
+        val session = CorosDriver().openSession(gatt, noCredentials)
+
+        val failure = runCatching {
+            session.sync(SyncRequest(since = null), RecordingSink()) { _, _ -> }
+        }.exceptionOrNull()
+
+        assertTrue("expected CorosCaptureNeededException, was $failure", failure is CorosCaptureNeededException)
+        val message = failure!!.message!!
+        assertTrue("message should not be blank", message.isNotBlank())
+        // Bug 2: the HCI-snoop-log capture recipe must stay in the log, never in what the UI shows.
+        listOf("HCI", "UUID", "adb", "snoop").forEach { term ->
+            assertFalse(
+                "message leaked developer text '$term': $message",
+                message.contains(term, ignoreCase = true),
+            )
+        }
+        assertTrue((failure as CorosCaptureNeededException).diagnostics.vendorProtocolPresent)
         session.close()
     }
 }
