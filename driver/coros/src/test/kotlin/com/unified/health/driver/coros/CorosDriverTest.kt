@@ -5,10 +5,14 @@ import com.unified.health.core.ble.driver.CredentialWriter
 import com.unified.health.core.ble.driver.RecognitionScore
 import com.unified.health.core.ble.driver.SessionContext
 import com.unified.health.core.ble.driver.UnsupportedDeviceException
+import com.unified.health.core.ble.protocol.hexToBytes
 import com.unified.health.core.ble.scan.Advertisement
 import com.unified.health.core.model.DeviceCapability
+import com.unified.health.core.model.HealthRecord
+import com.unified.health.core.model.WearableVendor
 import com.unified.health.core.testing.FakeGattClient
 import com.unified.health.driver.coros.codec.CorosBondId
+import com.unified.health.driver.coros.codec.sport.w4Block
 import com.unified.health.driver.coros.testing.FakeCorosWatch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -18,6 +22,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class CorosDriverTest {
 
@@ -92,7 +97,10 @@ class CorosDriverTest {
 
         val session = driver().openSession(watch.gatt, context)
 
-        assertEquals(setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE), session.capabilities)
+        assertEquals(
+            setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE, DeviceCapability.HISTORY_SYNC),
+            session.capabilities,
+        )
         assertTrue("bond_user_id must be persisted for next time", stored.containsKey(CorosSession.BOND_USER_ID_KEY))
         session.close()
     }
@@ -118,5 +126,42 @@ class CorosDriverTest {
         val watch = FakeCorosWatch()
         val commandOnly = FakeGattClient(listOf(watch.commandWrite, watch.commandNotify))
         driver().openSession(commandOnly, noCredentials)
+    }
+
+    @Test
+    fun `reprocess of a stored coros_daily payload re-derives the same health records without a live session`() = runTest {
+        // CorosDailyDecoderTest's own "spec C section 7.1" vector: decodes to HeartRate/SpO2/Stress/RestingHeartRate.
+        val bytes = (
+            "ef03a55a00000178563412000000c1839100000a97131c000073008095534800" +
+                "d10503000a97131c462d374e1821020000000000000000000000000000"
+            ).hexToBytes()
+        val payload = HealthRecord.RawPayload(WearableVendor.COROS, CorosFileSync.DAILY_RAW_KIND, Instant.EPOCH, bytes)
+
+        val records = driver().reprocess(payload)
+
+        assertTrue(records.any { it is HealthRecord.HeartRate && it.bpm == 72 })
+        assertTrue(records.any { it is HealthRecord.SpO2 })
+    }
+
+    @Test
+    fun `reprocess of a stored coros_sport payload re-derives the same Workout record`() = runTest {
+        // CorosSportFileDecoderTest's own "spec C section 7_4" block-191 vector.
+        val innerTlv = ("00" + "17000000" + "9889" + "0a150a0b080b12072080a8e288fd310a06080412021864").hexToBytes()
+        val bytes = w4Block(191, innerTlv)
+        val payload = HealthRecord.RawPayload(WearableVendor.COROS, CorosFileSync.SPORT_RAW_KIND, Instant.EPOCH, bytes)
+
+        val records = driver().reprocess(payload)
+
+        val workout = records.filterIsInstance<HealthRecord.Workout>().single()
+        assertEquals("outdoor_run", workout.sport)
+    }
+
+    @Test
+    fun `reprocess of a payload from another vendor or an unrecognised kind returns nothing`() = runTest {
+        val wrongVendor = HealthRecord.RawPayload(WearableVendor.GARMIN, CorosFileSync.DAILY_RAW_KIND, Instant.EPOCH, ByteArray(4))
+        val wrongKind = HealthRecord.RawPayload(WearableVendor.COROS, "coros.something_else", Instant.EPOCH, ByteArray(4))
+
+        assertTrue(driver().reprocess(wrongVendor).isEmpty())
+        assertTrue(driver().reprocess(wrongKind).isEmpty())
     }
 }

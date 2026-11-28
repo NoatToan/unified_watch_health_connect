@@ -10,7 +10,7 @@ import org.junit.Test
 class SportFieldTest {
 
     @Test
-    fun `FieldValue round-trips every oneof case`() {
+    fun `FieldValue round-trips every individual case`() {
         val cases = listOf(
             FieldValue(v_int32 = -7),
             FieldValue(v_int64 = -7_000_000_000L),
@@ -30,13 +30,40 @@ class SportFieldTest {
     }
 
     @Test
-    fun `FieldValue leaves every other oneof case null`() {
+    fun `FieldValue leaves every unset case null`() {
         val value = FieldValue(v_uint32 = 142)
         assertEquals(142, value.v_uint32)
         assertNull(value.v_int32)
         assertNull(value.v_double)
         assertNull(value.v_string)
         assertNull(value.data_type)
+    }
+
+    /**
+     * The schema addendum this class exists to validate: now that `FieldValue` is not a oneof, a
+     * message carrying both a value field (v_int32) and a metadata field (scale) decodes without
+     * error and exposes both, instead of the last-one-wins data loss a strict oneof decoder would
+     * cause (see sport_field.proto's FieldValue doc for the full citation).
+     */
+    @Test
+    fun `FieldValue decodes v_int32 and scale together now that it is not a oneof`() {
+        val original = FieldValue(v_int32 = 42, scale = 10)
+
+        val decoded = FieldValue.ADAPTER.decode(original.encode())
+
+        assertEquals(42, decoded.v_int32)
+        assertEquals(10, decoded.scale)
+    }
+
+    @Test
+    fun `FieldValue decodes a value, unit_type and scale all set together`() {
+        val original = FieldValue(v_uint64 = 42_195_000L, unit_type = UnitType.UNIT_TYPE_MM.value, scale = 1_000_000)
+
+        val decoded = FieldValue.ADAPTER.decode(original.encode())
+
+        assertEquals(42_195_000L, decoded.v_uint64)
+        assertEquals(UnitType.UNIT_TYPE_MM.value, decoded.unit_type)
+        assertEquals(1_000_000, decoded.scale)
     }
 
     @Test

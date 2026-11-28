@@ -5,8 +5,12 @@ import com.unified.health.core.ble.driver.WearableProtocolException
 import com.unified.health.core.ble.gatt.GattException
 import com.unified.health.core.ble.protocol.MalformedPayloadException
 import com.unified.health.core.model.HealthRecord
-import com.unified.health.driver.coros.codec.CorosHrProto
+import com.unified.health.driver.coros.codec.CorosMasterCommand
 import com.unified.health.driver.coros.codec.CorosSlaveMessage
+import com.unified.health.driver.coros.codec.CorosSlaveMessageCodec
+import com.unified.health.driver.coros.proto.CmdE
+import com.unified.health.driver.coros.proto.HrSample
+import com.unified.health.driver.coros.proto.HrmBroadcastSwitch
 import com.unified.health.driver.coros.transport.CorosCommandChannel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +25,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
 import java.time.Clock
 import java.util.concurrent.atomic.AtomicReference
 
@@ -29,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
  * A doc §7). The outer frame id is shared by the enable/disable acknowledgement *and* the ongoing
  * sample push (both are `[cmd=204, 0, <protobuf>]` on the wire), so this class registers itself as
  * [CorosCommandChannel]'s single handler for cmd 204 and tells the two apart by inspecting the
- * decoded protobuf shape (see `CorosHrProto.decodeSlaveMessage`).
+ * decoded protobuf shape (see [com.unified.health.driver.coros.codec.CorosSlaveMessageCodec]).
  *
  * **Unverified against a real watch**: a DeepSeek re-read of the recovered dispatch found no call
  * site that ever constructs `HeartRateBroadcastRequest` in the main app flow (the only cmd 204
@@ -94,10 +99,10 @@ internal class CorosLiveHeartRate(
         val waiter = CompletableDeferred<Int>()
         pendingAck.set(waiter) // Registered before the write (concurrency rule).
         return try {
-            val extraData = CorosHrProto.encodeHrmBroadcastSwitch(onoff)
-            val payload = CorosHrProto.encodeMasterSend(CorosHrProto.HRM_BROADCAST_CMD, extraData)
+            val extraData = HrmBroadcastSwitch(onoff = onoff).encode()
+            val payload = CorosMasterCommand.encode(CmdE.HRM_BROADCAST.value, extraData)
             channel.fireAndForget(CMD_GENERIC_MASTER, payload)
-            withTimeoutOrNull(ACK_TIMEOUT_MS) { waiter.await() } == CorosHrProto.PROTOCOL_RET_SUCCESS
+            withTimeoutOrNull(ACK_TIMEOUT_MS) { waiter.await() } == PROTOCOL_RET_SUCCESS
         } catch (e: WearableProtocolException) {
             Log.w(TAG, "HRM_BROADCAST onoff=$onoff failed: ${e.message}")
             false
@@ -111,35 +116,46 @@ internal class CorosLiveHeartRate(
 
     private fun onFrame(payload: ByteArray) {
         val message = try {
-            CorosHrProto.decodeSlaveMessage(payload)
+            CorosSlaveMessageCodec.decode(payload)
         } catch (e: MalformedPayloadException) {
+            Log.w(TAG, "Malformed cmd 204 payload (${payload.size} bytes): ${e.message}")
+            return
+        } catch (e: IOException) {
+            // CorosSlaveMessageCodec.decode delegates the chosen shape to a Wire-generated
+            // SlaveAckCmd/SlaveNotifyCmd adapter, which throws an IOException (okio.EOFException)
+            // for a truncated/corrupt embedded item rather than MalformedPayloadException.
             Log.w(TAG, "Malformed cmd 204 payload (${payload.size} bytes): ${e.message}")
             return
         }
         when (message) {
-            is CorosSlaveMessage.Ack -> message.items.firstOrNull { it.cmd == CorosHrProto.HRM_BROADCAST_CMD }?.let { item ->
-                pendingAck.get()?.complete(item.protocolRet)
+            is CorosSlaveMessage.Ack -> message.items.firstOrNull { it.cmd == CmdE.HRM_BROADCAST.value }?.let { item ->
+                pendingAck.get()?.complete(item.protocol_ret)
             }
             is CorosSlaveMessage.Notify -> message.items
-                .filter { it.cmd == CorosHrProto.HRM_BROADCAST_CMD }
-                .forEach { onSample(it.extraData) }
+                .filter { it.cmd == CmdE.HRM_BROADCAST.value }
+                .forEach { onSample(it.extra_data.toByteArray()) }
         }
     }
 
     private fun onSample(extraData: ByteArray) {
         val sample = try {
-            CorosHrProto.decodeHrSample(extraData)
-        } catch (e: MalformedPayloadException) {
+            HrSample.ADAPTER.decode(extraData)
+        } catch (e: IOException) {
+            // A corrupt frame is a logged protocol error, never a crash (engineering rule); Wire
+            // throws okio.EOFException (an IOException) for a truncated/corrupt message.
             Log.w(TAG, "Malformed HrSample (${extraData.size} bytes): ${e.message}")
             return
         }
-        if (sample.heartRate !in MIN_BPM..MAX_BPM) return
-        live.tryEmit(HealthRecord.HeartRate(clock.instant(), sample.heartRate))
+        if (sample.heart_rate !in MIN_BPM..MAX_BPM) return
+        live.tryEmit(HealthRecord.HeartRate(clock.instant(), sample.heart_rate))
     }
 
     private companion object {
         const val TAG = "CorosLiveHeartRate"
         const val CMD_GENERIC_MASTER = 204
+
+        /** `SlaveAckCmd.protocol_ret == 1` means success, same convention as every other COROS command. */
+        const val PROTOCOL_RET_SUCCESS = 1
         const val ACK_TIMEOUT_MS = 5_000L
         const val BUFFER = 16
         const val MIN_BPM = 1

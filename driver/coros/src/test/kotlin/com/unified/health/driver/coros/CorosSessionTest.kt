@@ -80,7 +80,10 @@ class CorosSessionTest {
         assertEquals("COROS", session.deviceProfile?.featureString)
         assertEquals(2, session.deviceProfile?.protocolVersion)
 
-        assertEquals(setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE), session.capabilities)
+        assertEquals(
+            setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE, DeviceCapability.HISTORY_SYNC),
+            session.capabilities,
+        )
 
         val info = session.readDeviceInfo()
         assertEquals("PACE 2", info.model)
@@ -212,23 +215,31 @@ class CorosSessionTest {
         val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
 
         assertNull(session.deviceProfile)
-        assertEquals(setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE), session.capabilities)
+        assertEquals(
+            setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE, DeviceCapability.HISTORY_SYNC),
+            session.capabilities,
+        )
         session.close()
     }
 
+    /**
+     * D-112: [DeviceCapability.HISTORY_SYNC] and the real sync engine ([CorosFileSync]) are on in
+     * this (debug/test) build via [CorosHoldBackFlag]; [CorosDriverTest] / the flag-off scenario is
+     * covered separately where [CorosHoldBackFlag.HISTORY_SYNC_ENABLED] is stubbed `false`.
+     */
     @Test
-    fun `sync reports completion without claiming history sync`() = runTest {
-        val watch = FakeCorosWatch()
+    fun `sync with no sport files and an empty daily blob still completes and declares HISTORY_SYNC`() = runTest {
+        val watch = FakeCorosWatch() // Default: no sport files, empty daily blob.
         val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
         val sink = RecordingSink()
         val reported = mutableListOf<Float>()
 
         val delivered = session.sync(SyncRequest(since = null), sink) { fraction, _ -> reported += fraction }
 
-        assertEquals(0, delivered)
-        assertTrue(sink.records.isEmpty())
+        assertEquals(0, delivered) // Empty daily blob decodes to 0 typed records (CorosDailyDecoder).
+        assertTrue(sink.records.any { it is HealthRecord.RawPayload && it.kind == "coros.daily" })
         assertEquals(1f, reported.last())
-        assertFalse(DeviceCapability.HISTORY_SYNC in session.capabilities)
+        assertTrue(DeviceCapability.HISTORY_SYNC in session.capabilities)
         session.close()
     }
 

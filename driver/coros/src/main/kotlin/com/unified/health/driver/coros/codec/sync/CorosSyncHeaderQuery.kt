@@ -1,0 +1,117 @@
+package com.unified.health.driver.coros.codec.sync
+
+import com.unified.health.core.ble.protocol.ByteReader
+import com.unified.health.core.ble.protocol.ByteWriter
+import com.unified.health.core.ble.protocol.MalformedPayloadException
+import com.unified.health.driver.coros.proto.SynFileInfo
+import com.unified.health.driver.coros.proto.SynRecordInfo
+import java.io.IOException
+
+/**
+ * cmd 186 (0xBA) sync-header query (`B_sync_dataformats.md` §1.2 [V] `J:.../version2/l0.java:192-228`,
+ * `J:uc/z0.java:24-89`). v1 always requests the vendor's own default file types `{0, 2, 3}` (brief
+ * item 2b); the response's tag-88 `SynFileInfo.file_id_arr` is the only part this driver acts on —
+ * sport files (index 0) are discovered this way, daily (index 5) never goes through this query at all
+ * (§1.9) and voice/sysinfo/syslog entries (types 1/2/3/4) are parsed but ignored (out of v1 scope).
+ */
+internal object CorosSyncHeaderQuery {
+
+    private const val SUM_CMD = 0x02
+    private const val RESPONSE_MAGIC = 0x02
+    private const val EXPECTED_STATUS = 1
+
+    /** Every other tag (including 89, `SynRecordInfo`) decodes the same way; see [Entry.RecordInfo]. */
+    private const val TAG_SYN_FILE_INFO = 88
+
+    /** The vendor's own default requested types: SPORT(0), VOICE_NOTE_INDEX(2), SYSINFO_RECORD(3) (§1.2 [V]). */
+    val DEFAULT_REQUESTED_TYPES: List<Int> = listOf(0, 2, 3)
+
+    /**
+     * Builds the cmd 186 request: `0x02, n_types, type[n_types]` then, only when [storedHeaders] is
+     * non-empty, `n_headers, (file_index, header_len, header[header_len])×` (§1.2/§1.3). The
+     * `n_headers` byte (and the whole repeat section) is omitted entirely — not sent as a zero — when
+     * there is nothing stored yet, per the spec's own wording ("omitted when there are no saved
+     * headers"); TODO(coros-protocol): confirm this against a real watch or HCI snoop log, since a
+     * fixed-layout binary protocol more commonly still sends an explicit zero count.
+     *
+     * @param storedHeaders `fileIndex -> serialized SynBlockHeader bytes` this driver persisted from
+     *  a previous sync (`CorosFileSync`'s incremental-sync state), one entry per previously-touched
+     *  file index.
+     */
+    fun buildRequest(types: List<Int> = DEFAULT_REQUESTED_TYPES, storedHeaders: Map<Int, ByteArray> = emptyMap()): ByteArray {
+        val writer = ByteWriter(16 + storedHeaders.values.sumOf { it.size + 2 })
+            .u8(SUM_CMD)
+            .u8(types.size)
+        types.forEach { writer.u8(it) }
+        if (storedHeaders.isNotEmpty()) {
+            writer.u8(storedHeaders.size)
+            storedHeaders.forEach { (fileIndex, header) ->
+                require(header.size <= 0xFF) { "Stored header for file index $fileIndex is ${header.size} bytes, more than a u8 length can carry" }
+                writer.u8(fileIndex).u8(header.size).bytes(header)
+            }
+        }
+        return writer.toByteArray()
+    }
+
+    /** One `(tag, payload)` entry from a cmd 186 response that this driver recognises. */
+    sealed interface Entry {
+        data class FileInfo(val info: SynFileInfo) : Entry
+        data class RecordInfo(val info: SynRecordInfo, val tag: Int) : Entry
+    }
+
+    data class Response(val status: Int, val fileCount: Int, val entries: List<Entry>, val warnings: List<String>) {
+        /** `status` must be 1 for a valid answer (§1.2); this driver still returns whatever it could parse otherwise. */
+        val isOk: Boolean get() = status == EXPECTED_STATUS
+    }
+
+    /**
+     * Parses `uc.z0`'s response shape: `status, 0x02, file_count, entry_count,
+     * (tag, len, payload[len])×` (§1.2). `tag == 88` decodes as [SynFileInfo]; every other tag
+     * (including 89) decodes as [SynRecordInfo] — a malformed individual entry is recorded as a
+     * warning and skipped, never thrown, so one bad entry does not lose the whole response.
+     */
+    fun parseResponse(payload: ByteArray): Response {
+        if (payload.size < MIN_RESPONSE_SIZE) {
+            throw MalformedPayloadException("cmd 186 response is ${payload.size} bytes, need at least $MIN_RESPONSE_SIZE")
+        }
+        val reader = ByteReader(payload)
+        val status = reader.u8()
+        val magic = reader.u8()
+        val warnings = mutableListOf<String>()
+        if (magic != RESPONSE_MAGIC) warnings += "cmd 186 response magic byte was $magic, expected $RESPONSE_MAGIC"
+        val fileCount = reader.u8()
+        val entryCount = reader.u8()
+        val entries = mutableListOf<Entry>()
+        repeat(entryCount) {
+            if (reader.remaining < 2) {
+                warnings += "cmd 186 response truncated before entry $it of $entryCount"
+                return@repeat
+            }
+            val tag = reader.u8()
+            val length = reader.u8()
+            if (reader.remaining < length) {
+                warnings += "cmd 186 response entry $it (tag $tag) declares $length bytes, only ${reader.remaining} remain"
+                return@repeat
+            }
+            val entryPayload = reader.bytes(length)
+            try {
+                entries += when (tag) {
+                    TAG_SYN_FILE_INFO -> Entry.FileInfo(SynFileInfo.ADAPTER.decode(entryPayload))
+                    else -> Entry.RecordInfo(SynRecordInfo.ADAPTER.decode(entryPayload), tag)
+                }
+            } catch (e: IOException) {
+                // Wire throws okio.EOFException (an IOException) for a malformed embedded message;
+                // one bad entry is a warning, never a reason to drop the whole response.
+                warnings += "cmd 186 response entry $it (tag $tag) failed to decode: ${e.message}"
+            }
+        }
+        return Response(status, fileCount, entries, warnings)
+    }
+
+    /** Every `(file_type, file_id)` pair this driver can act on: `SynFileInfo.file_id_arr` under `tag == 88`. */
+    fun sportFileIds(response: Response): List<Pair<Int, Int>> =
+        response.entries.filterIsInstance<Entry.FileInfo>()
+            .flatMap { entry -> entry.info.file_id_arr.map { entry.info.file_type to it } }
+
+    private const val MIN_RESPONSE_SIZE = 4
+}

@@ -197,26 +197,40 @@ enum FieldValueType {
     V_REPEAT_STRING = 10;
 }
 
-// [V] CRSLSportField.proto FieldValue: a tagged-union scalar value. Every case below is a member
-// of the SAME `oneof data` in the vendor source (standard proto3 oneof semantics: at most one case
-// is set at a time -- a FieldValue carries either one scalar payload or one metadata field, never
-// both). There is no sint32/sint64/fixed32/fixed64/sfixed32/sfixed64/bytes case: those types do
-// not appear anywhere in this message.
+// [V] CRSLSportField.proto FieldValue: a tagged-union scalar value, modelled here WITHOUT the
+// vendor's oneof (see below). There is no sint32/sint64/fixed32/fixed64/sfixed32/sfixed64/bytes
+// case: those types do not appear anywhere in this message.
+//
+// Schema deviation (TS task addendum, 2026-11-28): the vendor source declares every field below
+// inside a single `oneof data` -- confirmed [V] against the recovered FileDescriptorProto bytes
+// directly (not just the printed .proto text): all 11 fields carry `oneof_index: 0`
+// (`scratchpad/fieldvalue_check.log`, DeepSeek re-check of `recovered.pb`). A strict oneof decoder
+// therefore could only ever keep the LAST of {v_int32..v_string, data_type, unit_type, scale} seen
+// on the wire for one FieldValue message, discarding the rest. Spec D §8/§9 says the real payloads
+// need better than that: "on the wire a FieldValue carries a value oneof (1-8) *and* the metadata
+// fields 20/21/22 simultaneously... Declaring 20/21/22 inside the oneof... makes a parser drop the
+// value when scale is present" (`W4ActivityLibUtil.getValue` reads value + data_type + scale off
+// the SAME object). Field numbers and wire types are UNCHANGED from the vendor (a oneof is a
+// decoder-side exclusivity constraint, not a different byte layout), so this stays wire-compatible
+// with a real watch either way. Each field is `optional` (proto3 explicit presence -- Wire still
+// generates one single-member synthetic oneof per `optional` field internally, but every field
+// gets its OWN synthetic oneof, so presence tracking stays independent across fields, unlike the
+// vendor's one shared oneof) so "value 0 vs value absent" stays distinguishable for data_type/
+// unit_type/scale, which have 0 as a meaningful enum value.
 message FieldValue {
-    oneof data {
-        int32 v_int32 = 1;
-        int64 v_int64 = 2;
-        uint32 v_uint32 = 3;
-        uint64 v_uint64 = 4;
-        double v_double = 5;
-        float v_float = 6;
-        bool v_bool = 7;
-        string v_string = 8;
-        // [V] Metadata cases, in the same oneof as the scalar cases above.
-        uint32 data_type = 20;
-        uint32 unit_type = 21;
-        uint32 scale = 22;
-    }
+    optional int32 v_int32 = 1;
+    optional int64 v_int64 = 2;
+    optional uint32 v_uint32 = 3;
+    optional uint64 v_uint64 = 4;
+    optional double v_double = 5;
+    optional float v_float = 6;
+    optional bool v_bool = 7;
+    optional string v_string = 8;
+    // [V] Metadata fields; see the class-level deviation note above for why these are not declared
+    // inside a shared oneof with the scalar cases.
+    optional uint32 data_type = 20;
+    optional uint32 unit_type = 21;
+    optional uint32 scale = 22;
 }
 
 // [V] CRSLSportField.proto SportItemPb: one summary or lap record, as a FieldType-keyed bag of

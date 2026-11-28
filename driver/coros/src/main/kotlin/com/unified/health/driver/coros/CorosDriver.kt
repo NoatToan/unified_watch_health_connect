@@ -7,8 +7,11 @@ import com.unified.health.core.ble.driver.WearableDriver
 import com.unified.health.core.ble.driver.WearableSession
 import com.unified.health.core.ble.gatt.GattClient
 import com.unified.health.core.ble.scan.Advertisement
+import com.unified.health.core.model.HealthRecord
 import com.unified.health.core.model.WearableVendor
 import com.unified.health.driver.coros.codec.CorosDeviceNames
+import com.unified.health.driver.coros.codec.daily.CorosDailyDecoder
+import com.unified.health.driver.coros.codec.sport.CorosSportFileDecoder
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import javax.inject.Inject
@@ -32,6 +35,8 @@ class CorosDriver internal constructor(
     internal val connectionStateMachine: CorosConnectionStateMachine,
     /** Background dispatcher for every session this driver opens; overridden by tests with a `TestDispatcher`. */
     private val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    /** Held for the driver's lifetime so a sync interrupted mid-file can resume on reconnect (see its own KDoc). */
+    private val partialFileCache: CorosPartialFileCache = CorosPartialFileCache(),
 ) : WearableDriver {
 
     @Inject constructor() : this(CorosCaptureRecorder(), CorosConnectionStateMachine())
@@ -77,6 +82,23 @@ class CorosDriver internal constructor(
                 dispatcher = dispatcher,
                 credentials = context.credentials,
                 credentialWriter = context.credentialWriter,
+                partialFileCache = partialFileCache,
             ),
         )
+
+    /**
+     * Re-decodes a stored `coros.daily`/`coros.sport` [HealthRecord.RawPayload] (D-420-style
+     * recovery, like [com.unified.health.driver.garmin.GarminDriver.reprocess]) without a live
+     * session, so a decoder-only fix can re-derive records for a device that is not currently
+     * connected. [CorosFileSync.DAILY_RAW_KIND]/[CorosFileSync.SPORT_RAW_KIND] are the only kinds
+     * this driver ever stores.
+     */
+    override suspend fun reprocess(payload: HealthRecord.RawPayload): List<HealthRecord> {
+        if (payload.vendor != WearableVendor.COROS) return emptyList()
+        return when (payload.kind) {
+            CorosFileSync.DAILY_RAW_KIND -> CorosDailyDecoder.decode(payload.bytes).records
+            CorosFileSync.SPORT_RAW_KIND -> CorosSportFileDecoder.decode(payload.bytes).records
+            else -> emptyList()
+        }
+    }
 }

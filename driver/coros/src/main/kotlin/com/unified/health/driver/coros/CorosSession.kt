@@ -27,8 +27,10 @@ import com.unified.health.driver.coros.codec.CorosBondId
 import com.unified.health.driver.coros.codec.CorosDeviceProfile
 import com.unified.health.driver.coros.codec.CorosDeviceProfileCodec
 import com.unified.health.driver.coros.codec.CorosLocalePreferences
+import com.unified.health.driver.coros.codec.CorosTimeZone
 import com.unified.health.driver.coros.codec.userMessage
 import com.unified.health.driver.coros.transport.CorosCommandChannel
+import com.unified.health.driver.coros.transport.CorosDataChannel
 import com.unified.health.driver.coros.transport.CorosTimeKeeper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -37,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -54,13 +57,24 @@ internal data class CorosSessionConfig(
     val locale: Locale = Locale.getDefault(),
     val credentials: CredentialReader = CredentialReader { null },
     val credentialWriter: CredentialWriter = CredentialWriter.None,
+    /** Driver-held, process-lifetime cache so a sync interrupted mid-file can resume (see its own KDoc). */
+    val partialFileCache: CorosPartialFileCache = CorosPartialFileCache(),
+    /**
+     * D-112 hold-back (see [CorosHoldBackFlag]'s own KDoc), defaulted from [BuildConfig.DEBUG] like
+     * production always runs, but overridable here since [BuildConfig.DEBUG] itself is a
+     * compile-time constant (always `true` under `testDebugUnitTest`) and so cannot be flipped at
+     * runtime from a test — this is the only way to exercise the flag-off path deterministically.
+     */
+    val historySyncEnabled: Boolean = CorosHoldBackFlag.HISTORY_SYNC_ENABLED,
 )
 
 /**
  * A COROS V2 session: GATT setup -> CONNECT_BOND -> SYNC_TIME -> DEVICE_PROFILE -> ready for
- * `readDeviceInfo`/live heart rate (A doc / A2, task TT). History sync (cmd 124/125/186) is not
- * implemented here — see [sync] — and this driver never attempts the keyed-auth path (cmd 0xC4,
- * D-004): any non-`SUCCESS` CONNECT_BOND state fails the session with a short Vietnamese message.
+ * `readDeviceInfo`/live heart rate/history sync (A doc / A2, task TT; sync engine, task TS). This
+ * driver never attempts the keyed-auth path (cmd 0xC4, D-004): any non-`SUCCESS` CONNECT_BOND state
+ * fails the session with a short Vietnamese message. History sync ([sync]) is implemented
+ * ([CorosFileSync]) but only exposed behind [CorosHoldBackFlag] (D-112) until verified against a real
+ * watch or HCI capture.
  *
  * Follows the explicit [CorosConnectionStateMachine] lifecycle (`OpenFreshGatt -> Connecting ->
  * DiscoverServices -> InitializeProtocol -> Ready`) kept from the honesty-fix task (T0), and logs a
@@ -69,6 +83,8 @@ internal data class CorosSessionConfig(
 internal class CorosSession private constructor(
     private val gatt: GattClient,
     private val channel: CorosCommandChannel,
+    dataWrite: GattCharacteristic,
+    dataNotifications: ReceiveChannel<ByteArray>,
     private val scope: CoroutineScope,
     private val config: CorosSessionConfig,
     private val stateMachine: CorosConnectionStateMachine,
@@ -83,6 +99,24 @@ internal class CorosSession private constructor(
     private val liveHr = CorosLiveHeartRate(channel, config.clock)
     private val closed = AtomicBoolean(false)
 
+    /**
+     * cmd 124/125/186 sync engine (brief item 2), gated by [CorosHoldBackFlag]. Built unconditionally
+     * (constructing it does no I/O) so the flag can be flipped without touching this wiring.
+     */
+    private val fileSync = CorosFileSync(
+        channel = channel,
+        blockTransfer = CorosBlockTransfer(
+            channel = channel,
+            dataChannel = CorosDataChannel(gatt, dataWrite, dataNotifications),
+            partials = config.partialFileCache,
+            clock = config.clock,
+            timezoneQuarterHours = { CorosTimeZone.quarterHourByte(currentOffsetSeconds()) },
+        ),
+        credentials = config.credentials,
+        credentialWriter = config.credentialWriter,
+        clock = config.clock,
+    )
+
     /** cmd 176 result, kept for TS (sport types / feature bits / protocol version); best-effort, may stay null. */
     @Volatile
     var deviceProfile: CorosDeviceProfile? = null
@@ -92,10 +126,16 @@ internal class CorosSession private constructor(
     override val batteryUpdates: Flow<Int> = timeKeeper.batteryUpdates
 
     /**
-     * Only battery and live heart rate: this driver never declares [DeviceCapability.HISTORY_SYNC]
-     * (D-112 hold-back; TS adds it behind a flag once the sync engine lands).
+     * [DeviceCapability.HISTORY_SYNC] is declared only when [CorosSessionConfig.historySyncEnabled]
+     * is on (D-112 hold-back, [CorosHoldBackFlag] in production): the sync engine (cmd 124/125/186)
+     * is implemented but unverified against a real watch or HCI capture, so it ships debug-only until
+     * that verification happens.
      */
-    override val capabilities: Set<DeviceCapability> = setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE)
+    override val capabilities: Set<DeviceCapability> = buildSet {
+        add(DeviceCapability.BATTERY_LEVEL)
+        add(DeviceCapability.LIVE_HEART_RATE)
+        if (config.historySyncEnabled) add(DeviceCapability.HISTORY_SYNC)
+    }
 
     private fun currentOffsetSeconds(): Int {
         val now = config.clock.instant()
@@ -200,15 +240,18 @@ internal class CorosSession private constructor(
     )
 
     /**
-     * History sync (cmd 124/125/186 block transfer) is not implemented by this driver yet —
-     * [capabilities] does not declare [DeviceCapability.HISTORY_SYNC] (hold-back flag,
-     * `docs/DECISIONS.md` D-112; the TS task adds the sync engine behind it). `sync()` still answers
-     * cleanly rather than throwing, since it may be invoked regardless of declared capabilities.
+     * Delegates to [CorosFileSync] when [CorosHoldBackFlag.HISTORY_SYNC_ENABLED] is on; otherwise
+     * keeps the pre-TS honest behaviour (hold-back flag, `docs/DECISIONS.md` D-112) — a short
+     * Vietnamese message and no records, since `sync()` may be invoked regardless of whether
+     * [capabilities] declared [DeviceCapability.HISTORY_SYNC].
      */
     override suspend fun sync(request: SyncRequest, sink: HealthRecordSink, progress: SyncProgress): Int {
-        progress.report(0f, "Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này.")
-        progress.report(1f, "Hoàn tất")
-        return 0
+        if (!config.historySyncEnabled) {
+            progress.report(0f, "Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này.")
+            progress.report(1f, "Hoàn tất")
+            return 0
+        }
+        return fileSync.sync(request, sink, progress)
     }
 
     override suspend fun close() = teardown("session closed")
@@ -257,9 +300,9 @@ internal class CorosSession private constructor(
 
                 val token = stateMachine.beginAttempt()
                 val channel = CorosCommandChannel(gatt, required.commandWrite, required.commandNotify, scope)
-                subscribeDataChannel(gatt, required.dataNotify)
+                val dataNotifications = subscribeDataChannel(gatt, required.dataNotify)
 
-                val session = CorosSession(gatt, channel, scope, config, stateMachine)
+                val session = CorosSession(gatt, channel, required.dataWrite, dataNotifications, scope, config, stateMachine)
                 session.start(token)
                 return session
             } catch (t: Throwable) {
@@ -281,22 +324,22 @@ internal class CorosSession private constructor(
             if (commandWrite == null || commandNotify == null || dataWrite == null || dataNotify == null) {
                 throw UnsupportedDeviceException(UNSUPPORTED_MESSAGE)
             }
-            return RequiredCharacteristics(commandWrite, commandNotify, dataNotify)
+            return RequiredCharacteristics(commandWrite, commandNotify, dataWrite, dataNotify)
         }
 
         /**
          * Enables the data channel's CCCD up front, like every other notify characteristic (A doc
-         * §2). Nothing reads from it yet: the sync engine that uses it (cmd 124/125/186 block
-         * transfer, [CorosDataChannelHeader]) is TS's job.
+         * §2), and returns the notification channel for [CorosFileSync]'s block transfers
+         * ([CorosDataChannel]) to consume.
          */
-        private suspend fun subscribeDataChannel(gatt: GattClient, dataNotify: GattCharacteristic) {
+        private suspend fun subscribeDataChannel(gatt: GattClient, dataNotify: GattCharacteristic): ReceiveChannel<ByteArray> =
             withTimeoutOrNull(CorosCommandChannel.CCCD_TIMEOUT_MS) { gatt.subscribe(dataNotify) }
                 ?: throw WearableProtocolException("Enabling notifications on ${dataNotify.uuid} timed out after ${CorosCommandChannel.CCCD_TIMEOUT_MS}ms")
-        }
 
         private class RequiredCharacteristics(
             val commandWrite: GattCharacteristic,
             val commandNotify: GattCharacteristic,
+            val dataWrite: GattCharacteristic,
             val dataNotify: GattCharacteristic,
         )
     }
