@@ -40,22 +40,23 @@ private sealed interface CorosSyncWorkItem {
 
     companion object {
         /**
-         * `B_sync_dataformats.md`'s own worked examples use `0` for a sport file's cmd 124
-         * `data_index` byte (brief item 2f: "sport (index 0)"), which is what this constant follows.
-         *
-         * TODO(coros-protocol): a DeepSeek re-read of `uc/f1.java`/`uc/z0.java`/`version2/m0.java`
-         * done for a *different* question (the FILE-variant-persists fix, `scratchpad/ts_block124_variant.log`)
-         * flagged, as a side observation, that every `new uc.f1(...)` constructor call it could find
-         * for a tag-88 (sport) `SyncParam` passes `syncParam.getFileIndex()` — and that no call site
-         * anywhere in the recovered sources constructs one with a literal `0` — suggesting the real
-         * `data_index` for a sport transfer might be a per-entry value (observed candidate: `88`, the
-         * same as the cmd 186 tag) rather than the fixed `0` this driver sends. That observation was
-         * not the focus of a dedicated query and is not strong enough to act on by itself (it could
-         * also be `getFileIndex()` returning a constant 0 that just never shows up as a literal in the
-         * decompiled call sites) — verify the real `data_index` byte against a real watch or HCI snoop
-         * log before trusting a sport sync beyond this test suite.
+         * [V] DeepSeek re-read of `uc/z0.java:36,56,74,78` and `version2/m0.java:502,533`
+         * (`scratchpad/sport_index_ack.log`, settling the open question an earlier re-read had only
+         * flagged as a side observation): the cmd 124/125 `data_index` byte for a sport file is the
+         * *literal tag* of the cmd 186 reply entry it came from, not a fixed `0` — every tag-88
+         * (`SynFileInfo`) entry's `file_id_arr` elements each become their own transfer, all sharing
+         * `data_index = 88`, distinguished from one another only by the `DeviceFileInfo` (`file_type`,
+         * `file_id`) trailer on the 124 request / 125 ack, never by `data_index` itself. There is no
+         * `new uc.f1(0)` anywhere in the recovered sources. v1 only ever lists `SynFileType.SPORT`
+         * (tag 88, `file_type == 0`) entries as work items ([queryAndListSportFiles]); any other cmd
+         * 186 entry tag (e.g. 89 or a record entry) would need its *own* tag as `data_index` and a
+         * `SynBlockHeader`-only identity instead of a `DeviceFileInfo` — [CorosBlockTransfer] already
+         * supports that shape generically, but nothing here constructs a work item for it (brief item
+         * 2b: "voice/sysinfo/syslog skipped").
          */
-        const val SPORT_DATA_INDEX = 0
+        const val SPORT_DATA_INDEX = 88
+
+        /** `version2/j0.java:20` [V] (`scratchpad/sport_index_ack.log`): hardcoded, never looked up from a cmd 186 reply. */
         const val DAILY_DATA_INDEX = 5
     }
 }

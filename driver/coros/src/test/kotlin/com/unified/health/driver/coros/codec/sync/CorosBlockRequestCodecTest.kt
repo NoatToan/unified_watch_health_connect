@@ -56,6 +56,23 @@ class CorosBlockRequestCodecTest {
         assertEquals("00 00000000 02 00fc6516 00 03 00000000 07000000".replace(" ", ""), request.toHex())
     }
 
+    /**
+     * `scratchpad/sport_index_ack.log` (Q1): a sport file's own `data_index` is the cmd 186 reply
+     * entry's tag, `88` for every tag-88 `SynFileInfo` entry regardless of `file_id` — never `0`.
+     */
+    @Test
+    fun `a real sport file request carries data_index 88, not 0, with its DeviceFileInfo trailer`() {
+        val request = CorosBlockRequestCodec.buildRequest(
+            dataIndex = 88,
+            offset = 0,
+            syncMode = CorosSyncMode.AUTO_FOREGROUND,
+            nowDeviceSeconds = nowDeviceSeconds,
+            timezoneQuarterHours = 0,
+            variant = CorosBlockRequestCodec.RequestVariant.File(fileType = 0, fileId = 3),
+        )
+        assertEquals("58 00000000 02 00fc6516 00 03 00000000 03000000".replace(" ", ""), request.toHex())
+    }
+
     @Test
     fun `parses a block descriptor with a next header`() {
         val nextHeader = byteArrayOf(9, 8, 7)

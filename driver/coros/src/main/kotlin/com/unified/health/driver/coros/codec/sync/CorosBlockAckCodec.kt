@@ -14,19 +14,35 @@ internal object CorosBlockAckCodec {
     const val ACK_STATUS_RETRY = 0
 
     /**
-     * Builds the cmd 125 request: `new_file_offset i32 LE, ack_status u8, data_index u8` (§1.6).
+     * Builds the cmd 125 request: `new_file_offset i32 LE, ack_status u8, data_index u8, extra` (§1.6
+     * [V] DeepSeek re-read of `uc/f1.java:487-531,517-526`, `scratchpad/sport_index_ack.log`).
+     * [extra] mirrors [CorosBlockRequestCodec.RequestVariant] because it is the same per-transfer
+     * identity marker the 124 request carries, with one difference in priority: here `File` always
+     * wins over `Header` when both would apply (the log's own worked examples — `DeviceFileInfo F !=
+     * null` is checked *before* `SynBlockHeader z != null` for this payload, the opposite order from
+     * the 124 request's own variant selection, see [CorosBlockTransfer]'s KDoc).
      *
-     * TODO(coros-protocol): a DeepSeek re-read of `uc/f1.java:491-497,517-526` (done for the
-     * FILE-variant-persists fix, `scratchpad/ts_block124_variant.log`, a different question) reports
-     * the real app *does* append the 8-byte `file_type i32, file_id i32` trailer to every 125 ack of a
-     * sport (`DeviceFileInfo`-backed) transaction, not only to the 124 request — stronger than this
-     * TODO previously assumed ("might be unnecessary"). This engine still omits it (every ack this
-     * driver has sent so far round-trips fine against the fake watch, which does not require it
-     * either), so the gap is unverified-but-plausibly-required rather than confirmed-safe; verify
-     * against a real watch or HCI snoop log before relying on an ack without it for a sport file.
+     * - `File(fileType, fileId)`: `i32 file_type LE, i32 file_id LE` (14-byte payload total) — a
+     *   tag-88 (`SynFileInfo`/`DeviceFileInfo`) sport-file transfer, every ack, not just the first.
+     * - `Header(bytes)`: `u8 header_len, header` — a record-entry transfer that currently has a
+     *   `SynBlockHeader` to report (its `DeviceFileInfo` is always null, so `File` never applies here).
+     * - `None`: nothing appended (6-byte payload) — daily, and a record-entry transfer before it has
+     *   earned its first header.
      */
-    fun buildAck(newFileOffset: Int, status: Int, dataIndex: Int): ByteArray =
-        ByteWriter(6).u32le(newFileOffset.toLong()).u8(status).u8(dataIndex).toByteArray()
+    fun buildAck(
+        newFileOffset: Int,
+        status: Int,
+        dataIndex: Int,
+        extra: CorosBlockRequestCodec.RequestVariant = CorosBlockRequestCodec.RequestVariant.None,
+    ): ByteArray {
+        val writer = ByteWriter(14).u32le(newFileOffset.toLong()).u8(status).u8(dataIndex)
+        when (extra) {
+            is CorosBlockRequestCodec.RequestVariant.None -> Unit
+            is CorosBlockRequestCodec.RequestVariant.File -> writer.u32le(extra.fileType.toLong()).u32le(extra.fileId.toLong())
+            is CorosBlockRequestCodec.RequestVariant.Header -> writer.u8(extra.bytes.size).bytes(extra.bytes)
+        }
+        return writer.toByteArray()
+    }
 
     /**
      * Parses the watch's reply to a cmd 125 ack. Payload offset 0 is read but not interpreted — the

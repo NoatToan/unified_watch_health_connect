@@ -88,8 +88,18 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
     var sportFileIds: List<Int> = emptyList()
         private set
 
-    /** Complete file bytes served over 124/125, keyed by `file_id` (sport, data index 0 only). */
+    /** Complete file bytes served over 124/125, keyed by `file_id` (sport, `data_index = `[DATA_INDEX_SPORT_FILE] always). */
     private val sportFiles = mutableMapOf<Int, ByteArray>()
+
+    /**
+     * Complete file bytes served over 124/125 for a non-tag-88 cmd 186 entry (a record, `scratchpad/sport_index_ack.log`'s
+     * "any other tag" case), keyed by `data_index` itself — unlike [sportFiles], there is no separate
+     * file id: a record entry's `data_index` *is* its whole identity, resolved purely by a
+     * `SynBlockHeader` once one exists, never a `DeviceFileInfo`. [CorosFileSync] never constructs a
+     * work item for one of these in v1 (voice/sysinfo/syslog are out of scope); [addRecordEntry]
+     * exists only so [CorosBlockTransfer] can be tested against this shape directly.
+     */
+    private val recordEntries = mutableMapOf<Int, ByteArray>()
 
     /** Served on data index 5 (daily); no header query precedes it (§1.9). */
     var dailyBytes: ByteArray = ByteArray(0)
@@ -130,6 +140,16 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
     fun addSportFile(fileId: Int, bytes: ByteArray) {
         sportFileIds = sportFileIds + fileId
         sportFiles[fileId] = bytes
+    }
+
+    /**
+     * Registers a record-entry file the watch will answer at `data_index = dataIndex` (identified
+     * purely by a `SynBlockHeader`, never a `DeviceFileInfo`) — unlike [addSportFile], this does not
+     * surface through a cmd 186 `SynFileInfo`/tag-88 reply, matching the real protocol's "any other
+     * tag" shape (`scratchpad/sport_index_ack.log`).
+     */
+    fun addRecordEntry(dataIndex: Int, bytes: ByteArray) {
+        recordEntries[dataIndex] = bytes
     }
 
     // `applyBindExemption = false`: this reassembler parses what the *phone* wrote (a bind
@@ -174,7 +194,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
             writer.u8(0).u8(0) // file_count, entry_count
         } else {
             val fileInfo = SynFileInfo(file_type = SPORT_FILE_TYPE, file_id_arr = sportFileIds).encode()
-            writer.u8(sportFileIds.size).u8(1).u8(TAG_SYN_FILE_INFO).u8(fileInfo.size).bytes(fileInfo)
+            writer.u8(sportFileIds.size).u8(1).u8(DATA_INDEX_SPORT_FILE).u8(fileInfo.size).bytes(fileInfo)
         }
         reply(CMD_HEADER_QUERY, writer.toByteArray())
     }
@@ -214,7 +234,15 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
         // exists to exercise), so this fake must remember it the same way across several requests.
         if (fileId == null) fileId = transfers[dataIndex]?.fileId
 
-        val bytes = if (dataIndex == DATA_INDEX_DAILY) dailyBytes else fileId?.let { sportFiles[it] }
+        // data_index is the cmd 186 entry's own tag (scratchpad/sport_index_ack.log): 88 for every
+        // tag-88 sport file regardless of file_id (DATA_INDEX_SPORT_FILE below resolves it by fileId
+        // instead), the literal 5 for daily, and a record entry's own tag otherwise — notably NOT 0,
+        // which this fake must reject the same way a real watch would (no file is registered there).
+        val bytes = when (dataIndex) {
+            DATA_INDEX_DAILY -> dailyBytes
+            DATA_INDEX_SPORT_FILE -> fileId?.let { sportFiles[it] }
+            else -> recordEntries[dataIndex]
+        }
         if (bytes == null) {
             replyBlockDescriptor(dataIndex, offset, 0, 0, 0, status = 1, hasOriginal = false, nextHeader = null)
             return
@@ -375,12 +403,17 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
         const val CMD_HEADER_QUERY = 186
         const val CMD_BLOCK_REQUEST = 124
         const val CMD_BLOCK_ACK = 125
-        const val DATA_INDEX_SPORT = 0
+
+        /**
+         * `data_index` for every tag-88 (`SynFileInfo`) sport file, regardless of `file_id` — also the
+         * cmd 186 reply entry's own tag (the two are the same number; `scratchpad/sport_index_ack.log`).
+         * Not `0`: an earlier version of this fake (and the driver) used the wrong constant for this.
+         */
+        const val DATA_INDEX_SPORT_FILE = 88
         const val DATA_INDEX_DAILY = 5
         private const val PACKET_SIZE = 20
 
         private const val SPORT_FILE_TYPE = 0
-        private const val TAG_SYN_FILE_INFO = 88
 
         /** `sync_mode(1) + now_device_seconds(4) + timezone_15min(1) + version(1)`, the fixed middle of a cmd 124 request. */
         private const val SYNC_MODE_NOW_TZ_VERSION_SIZE = 7

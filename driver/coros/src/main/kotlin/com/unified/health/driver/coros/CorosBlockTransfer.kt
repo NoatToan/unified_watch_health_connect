@@ -39,6 +39,16 @@ internal class CorosBlockTransferException(val fileKey: String, message: String)
  * got wrong before that re-read (`NONE` is only ever valid for the daily transaction, which never has
  * a `DeviceFileInfo`). `HEADER` still pre-empts `FILE` whenever a resume header is available, matching
  * `f1.java`'s own `else if` priority (header, then file, else nothing).
+ *
+ * `dataIndex` itself is **not** a fixed constant per file kind the way an earlier version of this
+ * engine assumed: a second DeepSeek re-read (`J:uc/z0.java:36,56,74,78`, `J:version2/m0.java:502,533`
+ * [V], `scratchpad/sport_index_ack.log`) found it is the literal tag byte of the cmd 186 reply entry
+ * this transfer came from — `88` for every tag-88 (`SynFileInfo`/`DeviceFileInfo`) sport file
+ * regardless of its `file_id` (never `0`), the entry's own tag for any other (record) entry, and the
+ * hardcoded `5` for daily (no cmd 186 query at all). This class stays agnostic to which of those a
+ * given [download] call is for — the caller ([CorosFileSync]) passes the right `dataIndex` in, and
+ * [DownloadOutcome]/the `fileInfo`/`headerBytes` identity split above already cover a record entry's
+ * header-only identification the same way a resumed sport file's does.
  */
 internal class CorosBlockTransfer(
     private val channel: CorosCommandChannel,
@@ -62,6 +72,12 @@ internal class CorosBlockTransfer(
         syncMode: CorosSyncMode,
         initialVariant: CorosBlockRequestCodec.RequestVariant,
     ): DownloadOutcome {
+        // Permanent for the whole transfer (never reassigned): a tag-88 (`DeviceFileInfo`) sport file
+        // keeps its file_type/file_id for its entire life (this class's KDoc); a record-entry transfer
+        // or daily has none, and identifies itself with whatever `headerBytes` currently holds instead
+        // (dynamic, round to round) — see [CorosBlockAckCodec.buildAck]'s KDoc for why both the 124
+        // request and the 125 ack need this same distinction, in two different priority orders.
+        val fileInfo = initialVariant as? CorosBlockRequestCodec.RequestVariant.File
         val resumed = partials.get(fileKey)
         val buffer = GrowableBuffer(resumed?.bytes)
         var offset = buffer.size
@@ -69,12 +85,16 @@ internal class CorosBlockTransfer(
         var sentFirstRequest = headerBytes != null
 
         while (true) {
+            // Captured before this round's request/ack reassign it, so the ack below reports whatever
+            // header this exact round's request was built from (or null, for a fresh record-entry
+            // transfer's first round, or daily, which never has one at all).
+            val headerForAck = headerBytes
             val variant = when {
                 headerBytes != null -> CorosBlockRequestCodec.RequestVariant.Header(headerBytes)
                 // A sport (FILE) transaction keeps its file_type/file_id for its whole life (see this
                 // class's KDoc); only a daily (NONE) transaction's one-time initial request falls
                 // through to the plain NONE case below once it has already been sent once.
-                initialVariant is CorosBlockRequestCodec.RequestVariant.File -> initialVariant
+                fileInfo != null -> fileInfo
                 !sentFirstRequest -> initialVariant
                 else -> CorosBlockRequestCodec.RequestVariant.None
             }
@@ -120,10 +140,11 @@ internal class CorosBlockTransfer(
                 continue
             }
 
-            val blockBytes = receiveBlockWithRetries(fileKey, dataIndex, offset, descriptor, blockSize, expectedCrc32)
+            val ackExtra = ackExtra(fileInfo, headerForAck)
+            val blockBytes = receiveBlockWithRetries(fileKey, dataIndex, offset, descriptor, blockSize, expectedCrc32, ackExtra)
             buffer.append(blockBytes)
             offset += blockBytes.size
-            headerBytes = sendAck(dataIndex, offset, CorosBlockAckCodec.ACK_STATUS_ACCEPT)
+            headerBytes = sendAck(dataIndex, offset, CorosBlockAckCodec.ACK_STATUS_ACCEPT, ackExtra)
             partials.put(fileKey, CorosPartialFileCache.Partial(buffer.toByteArray(), headerBytes))
             // f1.d(): when this block was already known (from its own descriptor) to carry all the
             // remaining data, and the ack reply carried no further header, the real app stops right
@@ -171,6 +192,7 @@ internal class CorosBlockTransfer(
         descriptor: CorosBlockRequestCodec.BlockDescriptor,
         blockSize: Int,
         expectedCrc32: Long?,
+        ackExtra: CorosBlockRequestCodec.RequestVariant,
     ): ByteArray {
         val header = CorosDataChannelHeader.from(descriptor.supportIndex)
         var lastFailure = "unknown failure"
@@ -179,18 +201,24 @@ internal class CorosBlockTransfer(
                 dataChannel.receiveBlock(blockSize, header, descriptor.packetCountR, DATA_CHANNEL_TIMEOUT_MS)
             } catch (e: WearableProtocolException) {
                 lastFailure = e.message ?: "data-channel timeout"
-                if (attempt < MAX_BLOCK_ATTEMPTS - 1) sendAckQuietly(dataIndex, currentOffset, CorosBlockAckCodec.ACK_STATUS_RETRY)
+                if (attempt < MAX_BLOCK_ATTEMPTS - 1) sendAckQuietly(dataIndex, currentOffset, CorosBlockAckCodec.ACK_STATUS_RETRY, ackExtra)
                 return@repeat
             }
             if (crcValid(data, expectedCrc32, descriptor.blockCrc16)) return data
             lastFailure = "CRC mismatch"
-            if (attempt < MAX_BLOCK_ATTEMPTS - 1) sendAckQuietly(dataIndex, currentOffset, CorosBlockAckCodec.ACK_STATUS_RETRY)
+            if (attempt < MAX_BLOCK_ATTEMPTS - 1) sendAckQuietly(dataIndex, currentOffset, CorosBlockAckCodec.ACK_STATUS_RETRY, ackExtra)
         }
         throw CorosBlockTransferException(fileKey, "Block at offset $currentOffset failed after $MAX_BLOCK_ATTEMPTS attempts ($lastFailure)")
     }
 
-    private suspend fun sendAck(dataIndex: Int, offset: Int, status: Int): ByteArray? {
-        val payload = CorosBlockAckCodec.buildAck(offset, status, dataIndex)
+    /** [CorosBlockAckCodec.buildAck]'s `extra`: `File` (the transfer's own, permanent identity) always
+     *  wins over `Header` (this round's, possibly null) — see that function's own KDoc for why the
+     *  priority is reversed from the 124 request's. */
+    private fun ackExtra(fileInfo: CorosBlockRequestCodec.RequestVariant.File?, headerBytes: ByteArray?): CorosBlockRequestCodec.RequestVariant =
+        fileInfo ?: headerBytes?.let { CorosBlockRequestCodec.RequestVariant.Header(it) } ?: CorosBlockRequestCodec.RequestVariant.None
+
+    private suspend fun sendAck(dataIndex: Int, offset: Int, status: Int, extra: CorosBlockRequestCodec.RequestVariant): ByteArray? {
+        val payload = CorosBlockAckCodec.buildAck(offset, status, dataIndex, extra)
         val reply = channel.request(CMD_BLOCK_ACK, payload, timeoutMs = BLOCK_ACK_TIMEOUT_MS)
         return try {
             CorosBlockAckCodec.parseReply(reply)
@@ -200,9 +228,9 @@ internal class CorosBlockTransfer(
         }
     }
 
-    private suspend fun sendAckQuietly(dataIndex: Int, offset: Int, status: Int) {
+    private suspend fun sendAckQuietly(dataIndex: Int, offset: Int, status: Int, extra: CorosBlockRequestCodec.RequestVariant) {
         try {
-            sendAck(dataIndex, offset, status)
+            sendAck(dataIndex, offset, status, extra)
         } catch (e: WearableProtocolException) {
             Log.w(TAG, "cmd 125 retry-ack failed: ${e.message}")
         } catch (e: GattException) {

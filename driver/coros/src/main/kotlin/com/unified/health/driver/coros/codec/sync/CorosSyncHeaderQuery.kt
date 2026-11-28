@@ -11,8 +11,10 @@ import java.io.IOException
  * cmd 186 (0xBA) sync-header query (`B_sync_dataformats.md` §1.2 [V] `J:.../version2/l0.java:192-228`,
  * `J:uc/z0.java:24-89`). v1 always requests the vendor's own default file types `{0, 2, 3}` (brief
  * item 2b); the response's tag-88 `SynFileInfo.file_id_arr` is the only part this driver acts on —
- * sport files (index 0) are discovered this way, daily (index 5) never goes through this query at all
- * (§1.9) and voice/sysinfo/syslog entries (types 1/2/3/4) are parsed but ignored (out of v1 scope).
+ * sport files are discovered this way (their cmd 124/125 `data_index` is the entry's own tag, `88`,
+ * not `file_type`/`file_id` — see [com.unified.health.driver.coros.CorosFileSync.SPORT_DATA_INDEX]'s
+ * KDoc), daily (index 5) never goes through this query at all (§1.9) and voice/sysinfo/syslog entries
+ * (types 1/2/3/4) are parsed but ignored (out of v1 scope).
  */
 internal object CorosSyncHeaderQuery {
 
@@ -34,9 +36,16 @@ internal object CorosSyncHeaderQuery {
      * headers"); TODO(coros-protocol): confirm this against a real watch or HCI snoop log, since a
      * fixed-layout binary protocol more commonly still sends an explicit zero count.
      *
-     * @param storedHeaders `fileIndex -> serialized SynBlockHeader bytes` this driver persisted from
-     *  a previous sync (`CorosFileSync`'s incremental-sync state), one entry per previously-touched
-     *  file index.
+     * @param storedHeaders `fileId -> serialized SynBlockHeader bytes` this driver persisted from a
+     *  previous sync (`CorosFileSync`'s incremental-sync state), one entry per previously-touched
+     *  sport file. Named `file_index` on the wire (§1.3), which collides in name only with the
+     *  unrelated `data_index`/cmd-186-entry-tag concept `CorosFileSync.SPORT_DATA_INDEX`'s KDoc
+     *  describes — this map's own key is `fileId`, not that. TODO(coros-protocol): unconfirmed by the
+     *  same evidence that settled `SPORT_DATA_INDEX`; verify against a real watch whether the wire
+     *  `file_index` here is really keyed by `fileId` the way this driver assumes, given a hint in that
+     *  same evidence that the vendor app may round-trip its own `data_index` through a same-named
+     *  field elsewhere (`scratchpad/sport_index_ack.log`) — if so, every sport file sharing
+     *  `data_index = 88` would collide under one stored-header slot, which this driver does not do.
      */
     fun buildRequest(types: List<Int> = DEFAULT_REQUESTED_TYPES, storedHeaders: Map<Int, ByteArray> = emptyMap()): ByteArray {
         val writer = ByteWriter(16 + storedHeaders.values.sumOf { it.size + 2 })

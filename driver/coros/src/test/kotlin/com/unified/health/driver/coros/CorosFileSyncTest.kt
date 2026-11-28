@@ -121,6 +121,45 @@ class CorosFileSyncTest {
         session.close()
     }
 
+    /**
+     * `scratchpad/sport_index_ack.log` (Q1)'s own worked example: a cmd 186 reply with one tag-88
+     * `SynFileInfo` entry whose `file_id_arr = [3, 4]` becomes two separate transfers, both with
+     * `data_index = 0x58` (88) — told apart only by the `DeviceFileInfo` (`file_id`) trailer, never by
+     * `data_index` itself.
+     */
+    @Test
+    fun `a two-file tag-88 sync (file_id_arr = 3,4) sends both requests with data_index 0x58, told apart only by file_id`() = runTest {
+        val fileBytes3 = ByteArray(8) { it.toByte() }
+        val fileBytes4 = ByteArray(8) { (it + 100).toByte() }
+        val watch = FakeCorosWatch().apply {
+            blockSize = 64 // each file fits in a single block.
+            addSportFile(3, fileBytes3)
+            addSportFile(4, fileBytes4)
+        }
+        val session = CorosSession.open(watch.gatt, CorosConnectionStateMachine(), config = config())
+        val sink = RecordingSink()
+
+        session.sync(SyncRequest(since = null), sink) { _, _ -> }
+
+        val fileRequests = watch.sent(FakeCorosWatch.CMD_BLOCK_REQUEST).filter { ByteReader(it).u8() == FakeCorosWatch.DATA_INDEX_SPORT_FILE }
+        assertEquals(2, fileRequests.size)
+        val requestedFileIds = fileRequests.map { payload ->
+            val reader = ByteReader(payload)
+            reader.u8() // data_index, already asserted to be 0x58 by the filter above.
+            reader.s32le() // offset
+            reader.skip(7) // sync_mode + now_device_seconds + tz + version
+            reader.s32le() // file_type
+            reader.s32le() // file_id
+        }
+        assertEquals(listOf(3, 4), requestedFileIds)
+
+        val sportPayloads = sink.records.filterIsInstance<HealthRecord.RawPayload>().filter { it.kind == "coros.sport" }
+        assertEquals(2, sportPayloads.size)
+        assertTrue(sportPayloads.any { it.bytes.contentEquals(fileBytes3) })
+        assertTrue(sportPayloads.any { it.bytes.contentEquals(fileBytes4) })
+        session.close()
+    }
+
     @Test
     fun `a session reconnecting after a disconnect mid file resumes from the saved partial instead of restarting`() = runTest {
         val fileId = 11
