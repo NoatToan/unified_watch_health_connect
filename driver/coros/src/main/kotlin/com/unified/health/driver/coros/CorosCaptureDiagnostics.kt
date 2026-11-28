@@ -1,7 +1,6 @@
 package com.unified.health.driver.coros
 
 import android.util.Log
-import com.unified.health.core.ble.driver.WearableProtocolException
 import com.unified.health.core.ble.gatt.GattClient
 import com.unified.health.core.ble.gatt.StandardUuids
 import com.unified.health.core.ble.scan.Advertisement
@@ -11,7 +10,7 @@ import java.util.UUID
 /**
  * Bond state as last seen in a scan result; [GattClient] exposes no authoritative bond API.
  * TODO(coros-capture): read `BluetoothDevice.getBondState()` live through a platform bridge for an
- * authoritative value (bond ordering evidence: docs/analysis/COROS_CONNECTION_ANALYSIS.md §1.4).
+ * authoritative value.
  */
 internal enum class CorosBondState { BONDED, NOT_BONDED, UNKNOWN }
 
@@ -46,34 +45,25 @@ internal class CorosCaptureRecorder {
     }
 }
 
-/**
- * The three vendor UUID families whose presence decides whether the proprietary COROS protocol is
- * needed (protocol doc §3.2 [V] literals, [I] roles). `6E400001` covers all three suffix variants
- * found in the dex.
- */
+/** Vendor UUID families worth logging when seen, independent of which this driver actually uses (`CorosUuids`). */
 internal enum class CorosVendorFamily(val label: String, val serviceUuids: List<UUID>) {
-    UART_6E400001(
-        "6E400001",
-        listOf(
-            CorosUuids.WELOOP_UART_SERVICE,
-            CorosUuids.WELOOP_UART_ALT_SERVICE,
-            CorosUuids.NORDIC_UART_SERVICE,
-        ),
-    ),
+    COMMAND_CHANNEL("6E400001 (command, weloop)", listOf(CorosUuids.COMMAND_SERVICE)),
+    ALT_COMMAND_CHANNEL("6E400001 (alt command, §2 v/w/x)", listOf(CorosUuids.ALT_COMMAND_SERVICE)),
+    DATA_CHANNEL("6E400001 (data, Nordic UART)", listOf(CorosUuids.DATA_SERVICE)),
     ADF70001("ADF70001", listOf(CorosUuids.ADF7_SERVICE)),
     NORDIC_DFU("Nordic DFU 00001530", listOf(CorosUuids.NORDIC_DFU_SERVICE)),
 }
 
 /**
- * What the driver could observe at the "capture needed" point. This is what a future HCI snoop log
- * must be compared against: advertised name, bond state, the discovered known service/characteristic
- * UUIDs and which vendor UUID families are present.
+ * What the driver observed at session-open time, logged once for comparison against a future real
+ * watch / HCI snoop log: advertised name, bond state, the discovered known service/characteristic
+ * UUIDs and which vendor UUID families are present. Log only (task TT, scope item 11) — since
+ * [CorosSession] now implements the real V2 protocol, this no longer gates any behaviour or backs an
+ * exception the way it did in the connectivity-only driver (T0).
  *
  * Limitation, by design: [GattClient] only answers `hasService(uuid)`/`findCharacteristic(uuid)`,
  * so unknown UUIDs cannot be enumerated. The snapshot therefore probes the verified COROS + SIG
  * candidate list and records only the ones present.
- * TODO(coros-capture): full enumeration needs the HCI log (or a core GATT API that lists
- * `BluetoothGatt.services`) — see COROS_CONNECTION_ANALYSIS.md §5 gap #1.
  */
 internal data class CorosCaptureSnapshot(
     val address: String,
@@ -83,22 +73,15 @@ internal data class CorosCaptureSnapshot(
     val characteristicUuids: Set<UUID>,
     val vendorFamilies: Set<CorosVendorFamily>,
 ) {
-    /** A vendor transport family was found: history/vendor live data needs the unimplemented protocol. */
-    val vendorProtocolPresent: Boolean get() = vendorFamilies.isNotEmpty()
-
-    /** At least one standard SIG service the driver can actually use is present. */
-    val sigBaselinePresent: Boolean
-        get() = serviceUuids.any {
-            it == StandardUuids.DEVICE_INFORMATION_SERVICE ||
-                it == StandardUuids.BATTERY_SERVICE ||
-                it == StandardUuids.HEART_RATE_SERVICE
-        }
+    /** Both GATT families the V2 session requires (`CorosUuids.REQUIRED_V2_SERVICES`) were found. */
+    val hasRequiredV2Layout: Boolean
+        get() = CorosUuids.REQUIRED_V2_SERVICES.all { it in serviceUuids }
 
     fun summary(): String = buildString {
         append("advertisedName=").append(advertisedName ?: "<unknown>")
         append(", address=").append(address)
         append(", bond=").append(bondState.name.lowercase(Locale.ROOT))
-        append(", sigBaselinePresent=").append(sigBaselinePresent)
+        append(", hasRequiredV2Layout=").append(hasRequiredV2Layout)
         append(", vendorFamilies=")
         append(if (vendorFamilies.isEmpty()) "none" else vendorFamilies.joinToString(",") { it.label })
         append(", services=[").append(serviceUuids.joinToString(",") { it.toString() }).append(']')
@@ -114,9 +97,9 @@ internal object CorosCaptureProbe {
         StandardUuids.BATTERY_SERVICE,
         StandardUuids.HEART_RATE_SERVICE,
         StandardUuids.CURRENT_TIME_SERVICE,
-        CorosUuids.WELOOP_UART_SERVICE,
-        CorosUuids.WELOOP_UART_ALT_SERVICE,
-        CorosUuids.NORDIC_UART_SERVICE,
+        CorosUuids.COMMAND_SERVICE,
+        CorosUuids.ALT_COMMAND_SERVICE,
+        CorosUuids.DATA_SERVICE,
         CorosUuids.ADF7_SERVICE,
         CorosUuids.NORDIC_DFU_SERVICE,
     )
@@ -132,12 +115,12 @@ internal object CorosCaptureProbe {
         StandardUuids.BATTERY_SERVICE to StandardUuids.BATTERY_LEVEL,
         StandardUuids.HEART_RATE_SERVICE to StandardUuids.HEART_RATE_MEASUREMENT,
         StandardUuids.CURRENT_TIME_SERVICE to StandardUuids.CURRENT_TIME,
-        CorosUuids.WELOOP_UART_SERVICE to CorosUuids.WELOOP_UART_WRITE,
-        CorosUuids.WELOOP_UART_SERVICE to CorosUuids.WELOOP_UART_NOTIFY,
-        CorosUuids.WELOOP_UART_ALT_SERVICE to CorosUuids.WELOOP_UART_ALT_WRITE,
-        CorosUuids.WELOOP_UART_ALT_SERVICE to CorosUuids.WELOOP_UART_ALT_NOTIFY,
-        CorosUuids.NORDIC_UART_SERVICE to CorosUuids.NORDIC_UART_WRITE,
-        CorosUuids.NORDIC_UART_SERVICE to CorosUuids.NORDIC_UART_NOTIFY,
+        CorosUuids.COMMAND_SERVICE to CorosUuids.COMMAND_WRITE,
+        CorosUuids.COMMAND_SERVICE to CorosUuids.COMMAND_NOTIFY,
+        CorosUuids.ALT_COMMAND_SERVICE to CorosUuids.ALT_COMMAND_WRITE,
+        CorosUuids.ALT_COMMAND_SERVICE to CorosUuids.ALT_COMMAND_NOTIFY,
+        CorosUuids.DATA_SERVICE to CorosUuids.DATA_WRITE,
+        CorosUuids.DATA_SERVICE to CorosUuids.DATA_NOTIFY,
         CorosUuids.ADF7_SERVICE to CorosUuids.ADF7_CHAR_1,
         CorosUuids.ADF7_SERVICE to CorosUuids.ADF7_CHAR_2,
         CorosUuids.NORDIC_DFU_SERVICE to CorosUuids.NORDIC_DFU_CONTROL_POINT,
@@ -174,42 +157,7 @@ internal object CorosCaptureProbe {
     }
 }
 
-/**
- * Raised when the device needs the proprietary `com.yf.coros.blecmd` / `BleCmdPb` channel and this
- * driver cannot speak it (no command ids or frame layout are recoverable from the hardened 4.11.8
- * APK; protocol doc §0/§6/§9).
- *
- * [message] is short, Vietnamese and safe to show verbatim in the UI — `DevicesViewModel` renders
- * `exception.message` as-is, so it must never carry the developer-only capture recipe (observed
- * UUIDs, HCI snoop log steps). That recipe is logged once per failure by [logCaptureNeeded] under
- * the "CorosCapture" tag instead. [diagnostics] stays attached to the exception itself so a caller
- * that already has it (tests, a future bug-report attachment) does not have to re-parse logcat.
- */
-internal class CorosCaptureNeededException(
-    message: String,
-    val diagnostics: CorosCaptureSnapshot,
-) : WearableProtocolException(message)
-
-/** Logs the snapshot once per session; keeps the full UUID set out of normal UI errors. */
+/** Logs the snapshot once per session open; keeps the full UUID set out of normal UI errors. */
 internal fun logCaptureDiagnostics(snapshot: CorosCaptureSnapshot) {
     Log.i("CorosCapture", "COROS capture diagnostics: ${snapshot.summary()}")
-}
-
-/**
- * Logs the developer-facing capture recipe behind a [CorosCaptureNeededException]: the full
- * snapshot plus the cheapest way to recover the proprietary framing, a Bluetooth HCI snoop log
- * (`COROS_CONNECTION_ANALYSIS.md` §5; `COROS_DEVICE_PROTOCOL.md` §6, §9). Deliberately only a log
- * line — never fold this into an exception `message`; see [CorosCaptureNeededException].
- */
-internal fun logCaptureNeeded(snapshot: CorosCaptureSnapshot, reason: String) {
-    Log.w(
-        "CorosCapture",
-        "COROS capture needed ($reason): requires the proprietary COROS BleCmdPb command channel, " +
-            "which this driver does not implement (no command ids or frame layout are recoverable " +
-            "from the hardened 4.11.8 APK). Capture a Bluetooth HCI snoop log while the official " +
-            "COROS app pairs and syncs once with this watch (Android Developer options -> Bluetooth " +
-            "HCI snoop log -> adb bugreport -> btsnoop_hci.log) and attach it to the COROS " +
-            "investigation. Evidence: docs/analysis/COROS_CONNECTION_ANALYSIS.md §5; " +
-            "docs/protocols/COROS_DEVICE_PROTOCOL.md §6, §9. Diagnostics: ${snapshot.summary()}",
-    )
 }

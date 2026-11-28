@@ -2,224 +2,182 @@ package com.unified.health.driver.coros
 
 import android.util.Log
 import com.unified.health.core.ble.HealthRecordSink
+import com.unified.health.core.ble.driver.AuthenticationException
+import com.unified.health.core.ble.driver.CredentialReader
+import com.unified.health.core.ble.driver.CredentialWriter
 import com.unified.health.core.ble.driver.SyncProgress
 import com.unified.health.core.ble.driver.SyncRequest
+import com.unified.health.core.ble.driver.UnsupportedDeviceException
 import com.unified.health.core.ble.driver.WearableProtocolException
 import com.unified.health.core.ble.driver.WearableSession
 import com.unified.health.core.ble.gatt.GattCharacteristic
 import com.unified.health.core.ble.gatt.GattClient
 import com.unified.health.core.ble.gatt.GattDisconnectedException
+import com.unified.health.core.ble.gatt.GattException
 import com.unified.health.core.ble.gatt.StandardGattReader
 import com.unified.health.core.ble.gatt.StandardUuids
+import com.unified.health.core.ble.protocol.MalformedPayloadException
 import com.unified.health.core.model.DeviceCapability
 import com.unified.health.core.model.DeviceInfo
 import com.unified.health.core.model.HealthRecord
+import com.unified.health.driver.coros.codec.CorosBindFrames
+import com.unified.health.driver.coros.codec.CorosBindResponse
+import com.unified.health.driver.coros.codec.CorosBindState
+import com.unified.health.driver.coros.codec.CorosBondId
+import com.unified.health.driver.coros.codec.CorosDeviceProfile
+import com.unified.health.driver.coros.codec.CorosDeviceProfileCodec
+import com.unified.health.driver.coros.codec.CorosLocalePreferences
+import com.unified.health.driver.coros.codec.userMessage
+import com.unified.health.driver.coros.transport.CorosCommandChannel
+import com.unified.health.driver.coros.transport.CorosTimeKeeper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.SecureRandom
 import java.time.Clock
-import java.time.Instant
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Per-session dependencies; tests inject a test dispatcher, a fixed clock and a fixed locale. */
+internal data class CorosSessionConfig(
+    val dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    val clock: Clock = Clock.systemDefaultZone(),
+    val locale: Locale = Locale.getDefault(),
+    val credentials: CredentialReader = CredentialReader { null },
+    val credentialWriter: CredentialWriter = CredentialWriter.None,
+)
+
 /**
- * Connectivity-only COROS session: no vendor handshake is run (the proprietary `com.yf.coros.blecmd`
- * Protobuf command channel is not reverse-engineered, see `COROS_DEVICE_PROTOCOL.md` §0/§6/§9), so
- * this only reads what the standard Bluetooth SIG GATT services expose.
+ * A COROS V2 session: GATT setup -> CONNECT_BOND -> SYNC_TIME -> DEVICE_PROFILE -> ready for
+ * `readDeviceInfo`/live heart rate (A doc / A2, task TT). History sync (cmd 124/125/186) is not
+ * implemented here — see [sync] — and this driver never attempts the keyed-auth path (cmd 0xC4,
+ * D-004): any non-`SUCCESS` CONNECT_BOND state fails the session with a short Vietnamese message.
  *
- * Setup still follows the vendor's verified state names through [CorosConnectionStateMachine]
- * (`OpenFreshGatt → Connecting → DiscoverServices → InitializeProtocol → Ready`) and records a
- * [CorosCaptureSnapshot] before `InitializeProtocol`. If the device exposes a vendor transport but
- * no usable SIG service, or when `sync()` would need vendor history data, the session fails with
- * [CorosCaptureNeededException] rather than guessing command bytes — its `message` is short,
- * user-facing Vietnamese text; the developer capture recipe is logged separately (see
- * [logCaptureNeeded]), never put in the message the UI shows.
- *
- * TODO(coros-protocol): replace with a real transport once the custom "UART-over-BLE" service
- * (`CorosUuids.WELOOP_UART_*`/`ADF7_*`) and the `BleCmdPb` Master/Slave framing are confirmed against
- * a real watch or an HCI snoop log. At that point this class should gain: history sync (steps, HR,
- * sleep, SpO2, HRV, workouts/FIT — architecture evidence in protocol doc §6), live heart rate over the
- * vendor channel, and time sync.
+ * Follows the explicit [CorosConnectionStateMachine] lifecycle (`OpenFreshGatt -> Connecting ->
+ * DiscoverServices -> InitializeProtocol -> Ready`) kept from the honesty-fix task (T0), and logs a
+ * [CorosCaptureSnapshot] once per open (log only — it no longer gates any behaviour).
  */
-internal class CorosSession(
+internal class CorosSession private constructor(
     private val gatt: GattClient,
-    private val clock: Clock = Clock.systemUTC(),
-    dispatcher: CoroutineDispatcher = Dispatchers.Default,
-    private val seen: SeenAdvertisement? = null,
-    private val stateMachine: CorosConnectionStateMachine = CorosConnectionStateMachine(),
+    private val channel: CorosCommandChannel,
+    private val scope: CoroutineScope,
+    private val config: CorosSessionConfig,
+    private val stateMachine: CorosConnectionStateMachine,
 ) : WearableSession {
 
-    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val bufferLock = Mutex()
-    private val buffer = ArrayDeque<HealthRecord.HeartRate>()
-
-    private val started = AtomicBoolean(false)
+    private val timeKeeper = CorosTimeKeeper(
+        channel = channel,
+        clock = config.clock,
+        offsetSeconds = ::currentOffsetSeconds,
+        is24Hour = { CorosLocalePreferences.is24Hour(config.locale) },
+    )
+    private val liveHr = CorosLiveHeartRate(channel, config.clock)
     private val closed = AtomicBoolean(false)
 
-    private var subscribedCharacteristic: GattCharacteristic? = null
-    private var heartRateJob: Job? = null
+    /** cmd 176 result, kept for TS (sport types / feature bits / protocol version); best-effort, may stay null. */
+    @Volatile
+    var deviceProfile: CorosDeviceProfile? = null
+        private set
 
-    /** Vendor connection state, for logging and tests; the session interface does not expose it. */
-    val connectionState: StateFlow<CorosConnectionState> get() = stateMachine.state
-
-    /**
-     * Some COROS accessories (the HR01/HR31 chest straps, "COROS Heart Rate") are plausibly plain
-     * Bluetooth SIG Heart Rate Service devices (protocol doc §3.1 [I]); the main GPS watches most
-     * likely are not (realtime HR would go through the proprietary channel instead, like Garmin and
-     * Zepp). Either way, reading `0x2A37` generically when present is safe — it is the standard
-     * characteristic parser already used by `StandardGattReader`/`StandardProfileSession`, not a
-     * guess at COROS-specific framing.
-     */
-    private val heartRateMeasurement: GattCharacteristic? =
-        gatt.findCharacteristic(StandardUuids.HEART_RATE_MEASUREMENT, StandardUuids.HEART_RATE_SERVICE)
-
-    private val _liveHeartRate = MutableSharedFlow<HealthRecord.HeartRate>(extraBufferCapacity = 16)
-
-    override val liveHeartRate: Flow<HealthRecord.HeartRate> =
-        if (heartRateMeasurement != null) _liveHeartRate.asSharedFlow() else emptyFlow()
+    override val liveHeartRate: Flow<HealthRecord.HeartRate> = liveHr.flow
+    override val batteryUpdates: Flow<Int> = timeKeeper.batteryUpdates
 
     /**
-     * Declares only the capabilities this driver can back today. [DeviceCapability.HISTORY_SYNC] is
-     * deliberately never added here, even when `0x2A37` is present: the proprietary
-     * `com.yf.coros.blecmd` channel is unimplemented (see the class doc), so [sync] always fails for
-     * a watch that actually needs it for history. D-103 in `docs/DECISIONS.md`: a driver must not
-     * declare a capability it cannot back. `0x2A19` only backs [DeviceCapability.BATTERY_LEVEL];
-     * `0x2A37` only backs [DeviceCapability.LIVE_HEART_RATE] (and the buffer [sync] can drain).
+     * Only battery and live heart rate: this driver never declares [DeviceCapability.HISTORY_SYNC]
+     * (D-112 hold-back; TS adds it behind a flag once the sync engine lands).
      */
-    override val capabilities: Set<DeviceCapability> = buildSet {
-        if (gatt.findCharacteristic(StandardUuids.BATTERY_LEVEL, StandardUuids.BATTERY_SERVICE) != null) {
-            add(DeviceCapability.BATTERY_LEVEL)
+    override val capabilities: Set<DeviceCapability> = setOf(DeviceCapability.BATTERY_LEVEL, DeviceCapability.LIVE_HEART_RATE)
+
+    private fun currentOffsetSeconds(): Int {
+        val now = config.clock.instant()
+        return config.clock.zone.rules.getOffset(now).totalSeconds
+    }
+
+    private suspend fun start(token: ProtocolAttemptToken) {
+        timeKeeper.installCmd8Handler()
+        channel.start()
+        val bondResponse = bind()
+        channel.updateChecksumEnabled(bondResponse.isCheckCmd)
+        if (bondResponse.version >= MIN_VERSION_FOR_MTU_PACKET_SIZE && bondResponse.bleMtu > 0) {
+            channel.updatePacketSize(bondResponse.bleMtu * PACKET_SIZE_UNIT)
         }
-        if (heartRateMeasurement != null) {
-            add(DeviceCapability.LIVE_HEART_RATE)
+        timeKeeper.syncTime()
+        readDeviceProfileBestEffort()
+        stateMachine.ready(token)
+        watchLink()
+    }
+
+    private suspend fun bind(): CorosBindResponse {
+        val userId = loadOrCreateUserId()
+        val bondId = CorosBondId.bondId(userId)
+        val now = config.clock.instant()
+        val offsetSeconds = currentOffsetSeconds()
+        val request = CorosBindFrames.buildRequest(
+            bondId = bondId,
+            now = now,
+            offsetSeconds = offsetSeconds,
+            is24Hour = CorosLocalePreferences.is24Hour(config.locale),
+            metric = CorosLocalePreferences.isMetric(config.locale),
+            language = CorosLocalePreferences.languageCode(config.locale),
+        )
+        val replyPayload = channel.request(CorosBindFrames.CMD, request, timeoutMs = BIND_TIMEOUT_MS)
+        val response = try {
+            CorosBindFrames.parseResponse(replyPayload)
+        } catch (e: MalformedPayloadException) {
+            // Never let a raw MalformedPayloadException escape the WearableDriver contract: this
+            // module's own exceptions must all be WearableProtocolException (or a subclass).
+            throw WearableProtocolException("COROS watch sent an unusable CONNECT_BOND reply (${replyPayload.size} bytes): ${e.message}", e)
         }
+        if (response.bondState != CorosBindState.Success) {
+            throw AuthenticationException(response.bondState.userMessage())
+        }
+        return response
     }
 
     /**
-     * Snapshot of everything a real-watch capture should be compared against. Re-probed on demand
-     * because [GattClient] has no enumeration API; see [CorosCaptureProbe] for the limitation.
+     * Persists a random per-device u64 (as its 8 raw bytes, see [CorosBondId]) the first time this
+     * watch is bound, keyed per device address through [CorosSessionConfig.credentials] /
+     * [CorosSessionConfig.credentialWriter] (the same plumbing other drivers use for a bind-time
+     * secret) — this driver has no COROS cloud account to source a real user id from.
+     *
+     * The task brief asked for a *per-install* id (one identity shared across every COROS watch this
+     * phone binds, closer to the vendor's own per-account id); `SessionContext`'s credential store is
+     * address-scoped, not install-scoped, and extending it would be a `core:ble` change, which this
+     * module must not make. Per-device is used instead: nothing in this watch's own protocol needs
+     * the same id to be shared across a phone's other COROS devices (each bind is independent), so
+     * the only loss is fidelity to the vendor's "one identity" semantics, not correctness. See the
+     * final report's decision log for the proposed smallest `core:ble` addition if that fidelity
+     * turns out to matter on a real watch.
      */
-    fun captureDiagnostics(): CorosCaptureSnapshot = CorosCaptureProbe.snapshot(gatt, seen)
+    private suspend fun loadOrCreateUserId(): ByteArray {
+        config.credentials.get(BOND_USER_ID_KEY)?.takeIf { it.size == USER_ID_SIZE }?.let { return it }
+        val fresh = ByteArray(USER_ID_SIZE).also { SecureRandom().nextBytes(it) }
+        config.credentialWriter.put(BOND_USER_ID_KEY, fresh)
+        return fresh
+    }
 
-    /**
-     * Runs the verified connection lifecycle. Exactly one protocol attempt is retried when it fails
-     * for a transient GATT reason while the link is still up (the vendor's recovery layer has
-     * `AttemptProtocol(token=…)`/`reconnectAttempts=` names [V], but no retry count is recoverable,
-     * so this driver fixes the bound at one retry per the task contract). A capture-needed failure
-     * is deterministic and is never retried.
-     */
-    suspend fun start() {
-        check(started.compareAndSet(false, true)) { "COROS session start() called twice" }
-        val gattRef = stateMachine.openFreshGatt()
+    /** Best-effort: DEVICE_PROFILE failing must not fail the whole session (A2 §4: "parse it after bind if cheap"). */
+    private suspend fun readDeviceProfileBestEffort() {
         try {
-            stateMachine.connecting(gattRef)
-            if (!gatt.connected.value) {
-                throw GattDisconnectedException("COROS link dropped before the protocol attempt")
-            }
-            stateMachine.discoverServices(gattRef)
-            val diagnostics = discoverWithDeadline()
-            logCaptureDiagnostics(diagnostics)
-            initializeProtocolWithRetry(gattRef, diagnostics)
-            watchLink()
+            val reply = channel.request(CMD_DEVICE_PROFILE, CorosDeviceProfileCodec.REQUEST_TYPES, timeoutMs = DEVICE_PROFILE_TIMEOUT_MS)
+            deviceProfile = CorosDeviceProfileCodec.parse(reply)
         } catch (e: CancellationException) {
-            teardown("start cancelled")
             throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "COROS session initialization failed: ${e.message}")
-            teardown("initialization failed: ${e.message}")
-            throw e
-        }
-    }
-
-    private suspend fun discoverWithDeadline(): CorosCaptureSnapshot {
-        val timeoutMs = stateMachine.currentTimeoutMs() ?: return captureDiagnostics()
-        // The only per-state deadline the recoverable strings support is a discovery deadline
-        // (`device discovery timeout: targetType=` [V]); the probe itself is synchronous today, but
-        // keeping the bound here makes the state-machine contract explicit and future-proof.
-        return withTimeoutOrNull(timeoutMs) { captureDiagnostics() }
-            ?: throw WearableProtocolException(
-                "COROS service discovery probe did not complete within ${timeoutMs}ms. The exact " +
-                    "vendor deadline is not recoverable; see docs/analysis/COROS_CONNECTION_ANALYSIS.md §1.1",
-            )
-    }
-
-    private suspend fun initializeProtocolWithRetry(gattRef: GattRef, diagnostics: CorosCaptureSnapshot) {
-        repeat(MAX_PROTOCOL_ATTEMPTS) { index ->
-            val token = stateMachine.beginAttempt()
-            try {
-                initializeProtocol(token, diagnostics)
-                stateMachine.ready(token)
-                return
-            } catch (e: CorosCaptureNeededException) {
-                // Deterministic: the missing protocol bytes will not appear on a retry.
-                throw e
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val hasRetryLeft = index < MAX_PROTOCOL_ATTEMPTS - 1
-                if (!hasRetryLeft || !gatt.connected.value) throw e
-                Log.w(TAG, "AttemptProtocol(token=$token) failed: ${e.message}; retrying once")
-                // TODO(coros-protocol): which GATT/protocol statuses the vendor treats as retryable
-                // is unknown (only `reconnectAttempts=` and `AttemptProtocol(token=…)` survive;
-                // COROS_CONNECTION_ANALYSIS.md §2). We retry any non-cancellation failure while the
-                // link is still up, then give up.
-                cleanupHeartRateSubscription()
-            }
-        }
-        throw WearableProtocolException("COROS protocol initialization failed without a reported error")
-    }
-
-    private suspend fun initializeProtocol(token: ProtocolAttemptToken, diagnostics: CorosCaptureSnapshot) {
-        if (diagnostics.vendorProtocolPresent && !diagnostics.sigBaselinePresent) {
-            logCaptureNeeded(
-                diagnostics,
-                "connecting to a device that exposes only the COROS vendor transport",
-            )
-            throw CorosCaptureNeededException(CONNECT_UNSUPPORTED_MESSAGE, diagnostics)
-        }
-        if (!stateMachine.isCurrent(token)) return
-        val measurement = heartRateMeasurement ?: run {
-            if (diagnostics.vendorProtocolPresent) {
-                Log.i(
-                    TAG,
-                    "COROS vendor transport is present but the BleCmdPb protocol is unimplemented; " +
-                        "no SIG 0x2A37, so live/history data is unavailable until an HCI snoop log is captured",
-                )
-            }
-            return
-        }
-        val channel = gatt.subscribe(measurement)
-        subscribedCharacteristic = measurement
-        heartRateJob = scope.launch { collectHeartRate(channel, token.gattRef) }
-    }
-
-    private suspend fun collectHeartRate(values: ReceiveChannel<ByteArray>, gattRef: GattRef) {
-        for (value in values) {
-            // A notification from a closed GATT generation must never reach the new session.
-            if (!stateMachine.isCurrent(gattRef)) return
-            val bpm = StandardGattReader.parseHeartRateMeasurement(value) ?: continue
-            val sample = HealthRecord.HeartRate(Instant.now(clock), bpm)
-            bufferLock.withLock {
-                if (buffer.size == MAX_BUFFERED) buffer.removeFirst()
-                buffer.addLast(sample)
-            }
-            _liveHeartRate.tryEmit(sample)
+        } catch (e: WearableProtocolException) {
+            Log.w(TAG, "DEVICE_PROFILE (cmd 176) failed: ${e.message}")
+        } catch (e: GattException) {
+            Log.w(TAG, "DEVICE_PROFILE (cmd 176) failed: ${e.message}")
+        } catch (e: MalformedPayloadException) {
+            Log.w(TAG, "DEVICE_PROFILE (cmd 176) reply unusable: ${e.message}")
         }
     }
 
@@ -231,78 +189,115 @@ internal class CorosSession(
         }
     }
 
-    override suspend fun readDeviceInfo(): DeviceInfo = StandardGattReader.readDeviceInfo(gatt)
+    override suspend fun readDeviceInfo(): DeviceInfo = DeviceInfo(
+        model = StandardGattReader.readString(gatt, StandardUuids.MODEL_NUMBER),
+        // COROS stores its firmware string at the SIG "Hardware Revision String" characteristic
+        // (0x2A27, confirmed against the app by A doc §6 / A2 §4) and a vendor/version/build string
+        // at "Software Revision String" (0x2A28) — not read here, [DeviceInfo] has no field for it.
+        firmwareVersion = StandardGattReader.readString(gatt, StandardUuids.HARDWARE_REVISION),
+        serialNumber = StandardGattReader.readString(gatt, StandardUuids.SERIAL_NUMBER),
+        batteryPercent = StandardGattReader.readBatteryPercent(gatt) ?: timeKeeper.lastBatteryPercent,
+    )
 
     /**
-     * Only hands over heart-rate samples buffered since the previous call (when the SIG Heart Rate
-     * service is present). On a watch that exposes a COROS vendor transport, history sync needs the
-     * proprietary channel this driver does not implement yet: fail honestly instead of silently
-     * returning zero records, with a short user-facing message (see [CorosCaptureNeededException]).
+     * History sync (cmd 124/125/186 block transfer) is not implemented by this driver yet —
+     * [capabilities] does not declare [DeviceCapability.HISTORY_SYNC] (hold-back flag,
+     * `docs/DECISIONS.md` D-112; the TS task adds the sync engine behind it). `sync()` still answers
+     * cleanly rather than throwing, since it may be invoked regardless of declared capabilities.
      */
     override suspend fun sync(request: SyncRequest, sink: HealthRecordSink, progress: SyncProgress): Int {
-        progress.report(0f, "Đang kiểm tra giao thức đồng hồ...")
-        val diagnostics = captureDiagnostics()
-        if (diagnostics.vendorProtocolPresent) {
-            logCaptureNeeded(diagnostics, "history sync")
-            throw CorosCaptureNeededException(SYNC_UNSUPPORTED_MESSAGE, diagnostics)
-        }
-        progress.report(0.5f, "Đang lấy dữ liệu nhịp tim đã ghi...")
-        val batch = bufferLock.withLock { buffer.toList().also { buffer.clear() } }
-        if (batch.isNotEmpty()) sink.onRecords(batch)
+        progress.report(0f, "Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này.")
         progress.report(1f, "Hoàn tất")
-        return batch.size
+        return 0
     }
 
     override suspend fun close() = teardown("session closed")
 
-    /**
-     * Idempotent teardown for both link loss and normal close: invalidates the GATT generation
-     * (so late notifications are rejected), disables the CCCD, cancels the collection scope.
-     */
     private suspend fun teardown(reason: String) {
         if (!closed.compareAndSet(false, true)) return
         stateMachine.prepareServiceRediscovery(reason)
         withContext(NonCancellable) {
-            heartRateJob?.cancel()
-            heartRateJob = null
-            cleanupHeartRateSubscription()
+            runCatching { liveHr.close() }.onFailure { Log.d(TAG, "liveHr.close() during teardown failed: ${it.message}") }
             scope.cancel()
         }
     }
 
-    private suspend fun cleanupHeartRateSubscription() {
-        subscribedCharacteristic?.let { characteristic ->
-            subscribedCharacteristic = null
-            runCatching { gatt.unsubscribe(characteristic) }
-                .onFailure { Log.d(TAG, "Unsubscribe during teardown/retry failed: ${it.message}") }
+    internal companion object {
+        private const val TAG = "CorosSession"
+        private const val USER_ID_SIZE = 8
+        const val BOND_USER_ID_KEY = "coros.bond_user_id"
+
+        private const val CMD_DEVICE_PROFILE = 176
+        private const val BIND_TIMEOUT_MS = 5_000L
+        private const val DEVICE_PROFILE_TIMEOUT_MS = 5_000L
+
+        /** `N = ble_mtu * 20` once the bind response reports `version >= 3` (A doc §2; unit unexplained, open question). */
+        private const val MIN_VERSION_FOR_MTU_PACKET_SIZE = 3
+        private const val PACKET_SIZE_UNIT = 20
+
+        /** Reused verbatim from the honesty-fix task (T0): short, Vietnamese, no developer diagnostics. */
+        const val UNSUPPORTED_MESSAGE = "Chưa kết nối được đồng hồ COROS này trong phiên bản hiện tại."
+
+        suspend fun open(
+            gatt: GattClient,
+            stateMachine: CorosConnectionStateMachine,
+            seen: SeenAdvertisement? = null,
+            config: CorosSessionConfig = CorosSessionConfig(),
+        ): CorosSession {
+            val gattRef = stateMachine.openFreshGatt()
+            val scope = CoroutineScope(SupervisorJob() + config.dispatcher)
+            try {
+                stateMachine.connecting(gattRef)
+                if (!gatt.connected.value) {
+                    throw GattDisconnectedException("COROS link dropped before the protocol attempt")
+                }
+                stateMachine.discoverServices(gattRef)
+                val required = requireCharacteristics(gatt)
+                logCaptureDiagnostics(CorosCaptureProbe.snapshot(gatt, seen))
+
+                val token = stateMachine.beginAttempt()
+                val channel = CorosCommandChannel(gatt, required.commandWrite, required.commandNotify, scope)
+                subscribeDataChannel(gatt, required.dataNotify)
+
+                val session = CorosSession(gatt, channel, scope, config, stateMachine)
+                session.start(token)
+                return session
+            } catch (t: Throwable) {
+                scope.cancel()
+                throw t
+            }
         }
-    }
-
-    private companion object {
-        const val TAG = "CorosSession"
 
         /**
-         * 10,000 samples at 1 Hz is about 2.8 hours of buffered heart rate — this session's own
-         * bound. It is sized independently of `StandardProfileSession`'s `StandardSampleStore`,
-         * which buffers 20_000 samples instead (`StandardSampleStore.DEFAULT_CAPACITY`); the two
-         * numbers do not "match" each other, they were just both chosen as round figures.
+         * Both GATT families a V2 watch must expose (A §2 "Required-layout rule", task scope item 3).
+         * V1/V3/V0 devices are out of scope for v1 and fail with the same honest message the
+         * connectivity-only driver already used.
          */
-        const val MAX_BUFFERED = 10_000
-
-        /** Initial attempt plus one bounded retry; no vendor retry count is recoverable. */
-        const val MAX_PROTOCOL_ATTEMPTS = 2
-
-        /**
-         * Shown verbatim to the user (`DevicesViewModel` renders `exception.message` as-is): short,
-         * Vietnamese, and free of developer diagnostics. The UUIDs/HCI-snoop-log recipe a developer
-         * needs instead goes through [logCaptureNeeded] under the "CorosCapture" tag.
-         */
-        const val SYNC_UNSUPPORTED_MESSAGE = "Đồng hồ COROS chưa hỗ trợ đồng bộ lịch sử trong phiên bản này."
+        private fun requireCharacteristics(gatt: GattClient): RequiredCharacteristics {
+            val commandWrite = gatt.findCharacteristic(CorosUuids.COMMAND_WRITE, CorosUuids.COMMAND_SERVICE)
+            val commandNotify = gatt.findCharacteristic(CorosUuids.COMMAND_NOTIFY, CorosUuids.COMMAND_SERVICE)
+            val dataWrite = gatt.findCharacteristic(CorosUuids.DATA_WRITE, CorosUuids.DATA_SERVICE)
+            val dataNotify = gatt.findCharacteristic(CorosUuids.DATA_NOTIFY, CorosUuids.DATA_SERVICE)
+            if (commandWrite == null || commandNotify == null || dataWrite == null || dataNotify == null) {
+                throw UnsupportedDeviceException(UNSUPPORTED_MESSAGE)
+            }
+            return RequiredCharacteristics(commandWrite, commandNotify, dataNotify)
+        }
 
         /**
-         * Same rule as [SYNC_UNSUPPORTED_MESSAGE]: short, Vietnamese, no developer diagnostics. Used
-         * for the "vendor transport only, no SIG baseline" connect-time failure.
+         * Enables the data channel's CCCD up front, like every other notify characteristic (A doc
+         * §2). Nothing reads from it yet: the sync engine that uses it (cmd 124/125/186 block
+         * transfer, [CorosDataChannelHeader]) is TS's job.
          */
-        const val CONNECT_UNSUPPORTED_MESSAGE = "Chưa kết nối được đồng hồ COROS này trong phiên bản hiện tại."
+        private suspend fun subscribeDataChannel(gatt: GattClient, dataNotify: GattCharacteristic) {
+            withTimeoutOrNull(CorosCommandChannel.CCCD_TIMEOUT_MS) { gatt.subscribe(dataNotify) }
+                ?: throw WearableProtocolException("Enabling notifications on ${dataNotify.uuid} timed out after ${CorosCommandChannel.CCCD_TIMEOUT_MS}ms")
+        }
+
+        private class RequiredCharacteristics(
+            val commandWrite: GattCharacteristic,
+            val commandNotify: GattCharacteristic,
+            val dataNotify: GattCharacteristic,
+        )
     }
 }
