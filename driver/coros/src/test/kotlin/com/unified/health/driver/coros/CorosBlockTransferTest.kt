@@ -90,7 +90,7 @@ class CorosBlockTransferTest {
     }
 
     /**
-     * `scratchpad/sport_index_ack.log` (Q1/Q2): a non-tag-88 cmd 186 entry (a "record", here tag 3)
+     * `rea-output/coros/spec/qa/sport_index_ack.log` (Q1/Q2): a non-tag-88 cmd 186 entry (a "record", here tag 3)
      * has no `DeviceFileInfo` at all — `data_index` itself is its whole identity, and once a
      * `SynBlockHeader` exists it is what every later request/ack carries instead, never an 8-byte
      * file_type/file_id trailer.

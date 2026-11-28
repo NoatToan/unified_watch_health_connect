@@ -95,7 +95,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
 
     /**
      * Complete file bytes served over 124/125 for a non-tag-88 cmd 186 entry (a record,
-     * `scratchpad/sport_index_ack.log`'s "any other tag" case), keyed by `data_index` itself —
+     * `rea-output/coros/spec/qa/sport_index_ack.log`'s "any other tag" case), keyed by `data_index` itself —
      * unlike [sportFiles], there is no separate file id: a record entry's `data_index` *is* its
      * whole identity, resolved purely by a `SynBlockHeader` once one exists, never a
      * `DeviceFileInfo`. Populated by [addRecordEntry] (bare, for [CorosBlockTransfer]-level tests)
@@ -155,7 +155,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
      * Registers a record-entry file the watch will answer at `data_index = dataIndex` (identified
      * purely by a `SynBlockHeader`, never a `DeviceFileInfo`) — unlike [addSportFile], this does not
      * surface through a cmd 186 `SynFileInfo`/tag-88 reply, matching the real protocol's "any other
-     * tag" shape (`scratchpad/sport_index_ack.log`).
+     * tag" shape (`rea-output/coros/spec/qa/sport_index_ack.log`).
      */
     fun addRecordEntry(dataIndex: Int, bytes: ByteArray) {
         recordEntries[dataIndex] = bytes
@@ -165,7 +165,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
      * Advertises a `file_type = SPORT` record entry (any tag other than 88, e.g. 89 or a plain
      * record tag like 3) on the next cmd 186 reply as a `SynRecordInfo` carrying [header] whole, and
      * registers [bytes] to serve for it — [CorosFileSync] should build a work item for this and
-     * download it exactly like a tag-88 file (`scratchpad/sport_index_ack.log` Q1).
+     * download it exactly like a tag-88 file (`rea-output/coros/spec/qa/sport_index_ack.log` Q1).
      */
     fun addSportRecordEntry(tag: Int, header: SynBlockHeader, bytes: ByteArray) {
         require(header.file_type == SynFileType.SYN_FILE_TYPE_SPORT.value) { "header.file_type must be SPORT (0), was ${header.file_type}" }
@@ -272,7 +272,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
         // exists to exercise), so this fake must remember it the same way across several requests.
         if (fileId == null) fileId = transfers[dataIndex]?.fileId
 
-        // data_index is the cmd 186 entry's own tag (scratchpad/sport_index_ack.log): 88 for every
+        // data_index is the cmd 186 entry's own tag (rea-output/coros/spec/qa/sport_index_ack.log): 88 for every
         // tag-88 sport file regardless of file_id (DATA_INDEX_SPORT_FILE below resolves it by fileId
         // instead), the literal 5 for daily, and a record entry's own tag otherwise — notably NOT 0,
         // which this fake must reject the same way a real watch would (no file is registered there).
@@ -444,7 +444,7 @@ internal class FakeCorosWatch(mtu: Int = 23, includeSigServices: Boolean = true)
 
         /**
          * `data_index` for every tag-88 (`SynFileInfo`) sport file, regardless of `file_id` — also the
-         * cmd 186 reply entry's own tag (the two are the same number; `scratchpad/sport_index_ack.log`).
+         * cmd 186 reply entry's own tag (the two are the same number; `rea-output/coros/spec/qa/sport_index_ack.log`).
          * Not `0`: an earlier version of this fake (and the driver) used the wrong constant for this.
          */
         const val DATA_INDEX_SPORT_FILE = 88

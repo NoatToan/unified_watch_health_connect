@@ -57,7 +57,7 @@ class CorosBlockRequestCodecTest {
     }
 
     /**
-     * `scratchpad/sport_index_ack.log` (Q1): a sport file's own `data_index` is the cmd 186 reply
+     * `rea-output/coros/spec/qa/sport_index_ack.log` (Q1): a sport file's own `data_index` is the cmd 186 reply
      * entry's tag, `88` for every tag-88 `SynFileInfo` entry regardless of `file_id` — never `0`.
      */
     @Test

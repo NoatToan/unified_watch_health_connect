@@ -53,7 +53,7 @@ class CorosSportLapBlockTest {
 
     /**
      * Hand-built trailer, per the DeepSeek re-read of `ItemNewLapInfoPackage.unpackRun`
-     * (`scratchpad/ts_block129_trailer.log`): relative to the trailer start (record offset 92),
+     * (`rea-output/coros/spec/qa/ts_block129_trailer.log`): relative to the trailer start (record offset 92),
      * `+0 i32 step`, `+4 u16 avgStepLen`, `+6 u8 avgCadence`, `+7 u8 maxCadence`.
      */
     private fun vectorWithTrailer(step: Int, avgStepLen: Int, avgCadence: Int, maxCadence: Int): ByteArray {

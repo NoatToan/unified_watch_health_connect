@@ -78,7 +78,7 @@ internal object CorosWireProtocol {
     const val CMD_BLOCK_REQUEST = 124
     const val CMD_BLOCK_ACK = 125
 
-    /** `SyncParam.fileIndex` for every tag-88 (`SynFileInfo`) sport entry, verbatim (never literal 0) — D-1082's fix, `scratchpad/sport_index_ack.log` Q1. */
+    /** `SyncParam.fileIndex` for every tag-88 (`SynFileInfo`) sport entry, verbatim (never literal 0) — D-117, `rea-output/coros/spec/qa/sport_index_ack.log` Q1. */
     const val DATA_INDEX_SPORT_TAG = 88
     const val DATA_INDEX_DAILY = 5
     const val SPORT_FILE_TYPE = 0

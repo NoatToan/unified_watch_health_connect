@@ -15,7 +15,7 @@ import java.time.Instant
  *
  * Run-trailer offsets below are `+1` from `D_sport_blocks.md` §3's own prose from `avgStepLen`
  * onward: DeepSeek re-read `ItemNewLapInfoPackage.unpackRun` directly (2026-11-29,
- * `scratchpad/ts_block129_trailer.log`) and found the prose mis-sized `avgStepLen` as 1 byte where
+ * `rea-output/coros/spec/qa/ts_block129_trailer.log`) and found the prose mis-sized `avgStepLen` as 1 byte where
  * the real code always consumes a full `u16` (`ByteBuffer.getShort() & 255`) even though only the
  * low byte is meaningful — shifting every following field by one byte. That same re-read found the
  * spec's own §9.2 test vector was generated with **block 128's** run-trailer layout by mistake (its

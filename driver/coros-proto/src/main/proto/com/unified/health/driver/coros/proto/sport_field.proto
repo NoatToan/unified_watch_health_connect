@@ -204,7 +204,7 @@ enum FieldValueType {
 // Schema deviation (TS task addendum, 2026-11-28): the vendor source declares every field below
 // inside a single `oneof data` -- confirmed [V] against the recovered FileDescriptorProto bytes
 // directly (not just the printed .proto text): all 11 fields carry `oneof_index: 0`
-// (`scratchpad/fieldvalue_check.log`, DeepSeek re-check of `recovered.pb`). A strict oneof decoder
+// (`rea-output/coros/spec/qa/fieldvalue_check.log`, DeepSeek re-check of `recovered.pb`). A strict oneof decoder
 // therefore could only ever keep the LAST of {v_int32..v_string, data_type, unit_type, scale} seen
 // on the wire for one FieldValue message, discarding the rest. Spec D §8/§9 says the real payloads
 // need better than that: "on the wire a FieldValue carries a value oneof (1-8) *and* the metadata

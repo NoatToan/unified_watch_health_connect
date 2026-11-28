@@ -16,7 +16,7 @@ import java.io.IOException
  * cmd 124/125 `data_index` is the entry's own tag, `88`, not `file_type`/`file_id` — see
  * [com.unified.health.driver.coros.CorosFileSync.SPORT_DATA_INDEX]'s KDoc) and any other-tag entry
  * (including 89) whose `SynRecordInfo.block_header.file_type` is `SPORT` ([sportRecordEntries],
- * `data_index` = that entry's own tag — `scratchpad/sport_index_ack.log` Q1). Daily (index 5) never
+ * `data_index` = that entry's own tag — `rea-output/coros/spec/qa/sport_index_ack.log` Q1). Daily (index 5) never
  * goes through this query at all (§1.9); a non-sport record entry (voice note, sysinfo, syslog) is
  * parsed but ignored, same as before.
  */
@@ -48,7 +48,7 @@ internal object CorosSyncHeaderQuery {
      *  same evidence that settled `SPORT_DATA_INDEX`; verify against a real watch whether the wire
      *  `file_index` here is really keyed by `fileId` the way this driver assumes, given a hint in that
      *  same evidence that the vendor app may round-trip its own `data_index` through a same-named
-     *  field elsewhere (`scratchpad/sport_index_ack.log`) — if so, every sport file sharing
+     *  field elsewhere (`rea-output/coros/spec/qa/sport_index_ack.log`) — if so, every sport file sharing
      *  `data_index = 88` would collide under one stored-header slot, which this driver does not do.
      */
     fun buildRequest(types: List<Int> = DEFAULT_REQUESTED_TYPES, storedHeaders: Map<Int, ByteArray> = emptyMap()): ByteArray {
@@ -128,7 +128,7 @@ internal object CorosSyncHeaderQuery {
 
     /**
      * Every `(tag, SynBlockHeader)` record entry — any reply tag other than 88, including 89 —
-     * whose own `block_header.file_type` is `SPORT` (`scratchpad/sport_index_ack.log` Q1: "tag 89 →
+     * whose own `block_header.file_type` is `SPORT` (`rea-output/coros/spec/qa/sport_index_ack.log` Q1: "tag 89 →
      * `SyncParam(89, SynRecordInfo)`... any other tag t → `SyncParam(t, SynRecordInfo)`", both
      * synced by the vendor app; [com.unified.health.driver.coros.CorosFileSync] is the only caller
      * that decides which `file_type`s besides `SPORT` to skip). An entry with no `block_header` at

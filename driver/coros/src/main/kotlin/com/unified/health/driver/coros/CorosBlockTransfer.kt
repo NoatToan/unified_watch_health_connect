@@ -33,7 +33,7 @@ internal class CorosBlockTransferException(val fileKey: String, message: String)
  * a long multi-block download.
  *
  * Variant selection per request (`f1.g()`'s `z`/`F` fields, `J:uc/f1.java:637-667` [V], re-read via
- * DeepSeek on 2026-11-29, `scratchpad/ts_block124_variant.log`): a sport (`FILE`) transaction's
+ * DeepSeek on 2026-11-29, `rea-output/coros/spec/qa/ts_block124_variant.log`): a sport (`FILE`) transaction's
  * `file_type`/`file_id` are attached to *every* headerless request, including the one that probes for
  * end-of-file right after the last block was ACKed — not just the first request, which this engine
  * got wrong before that re-read (`NONE` is only ever valid for the daily transaction, which never has
@@ -42,7 +42,7 @@ internal class CorosBlockTransferException(val fileKey: String, message: String)
  *
  * `dataIndex` itself is **not** a fixed constant per file kind the way an earlier version of this
  * engine assumed: a second DeepSeek re-read (`J:uc/z0.java:36,56,74,78`, `J:version2/m0.java:502,533`
- * [V], `scratchpad/sport_index_ack.log`) found it is the literal tag byte of the cmd 186 reply entry
+ * [V], `rea-output/coros/spec/qa/sport_index_ack.log`) found it is the literal tag byte of the cmd 186 reply entry
  * this transfer came from — `88` for every tag-88 (`SynFileInfo`/`DeviceFileInfo`) sport file
  * regardless of its `file_id` (never `0`), the entry's own tag for any other (record) entry, and the
  * hardcoded `5` for daily (no cmd 186 query at all). This class stays agnostic to which of those a

@@ -15,7 +15,7 @@ internal object CorosBlockAckCodec {
 
     /**
      * Builds the cmd 125 request: `new_file_offset i32 LE, ack_status u8, data_index u8, extra` (§1.6
-     * [V] DeepSeek re-read of `uc/f1.java:487-531,517-526`, `scratchpad/sport_index_ack.log`).
+     * [V] DeepSeek re-read of `uc/f1.java:487-531,517-526`, `rea-output/coros/spec/qa/sport_index_ack.log`).
      * [extra] mirrors [CorosBlockRequestCodec.RequestVariant] because it is the same per-transfer
      * identity marker the 124 request carries, with one difference in priority: here `File` always
      * wins over `Header` when both would apply (the log's own worked examples — `DeviceFileInfo F !=

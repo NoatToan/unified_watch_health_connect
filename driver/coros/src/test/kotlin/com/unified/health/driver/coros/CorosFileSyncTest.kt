@@ -133,7 +133,7 @@ class CorosFileSyncTest {
     )
 
     /**
-     * `scratchpad/sport_index_ack.log` (Q1): a non-tag-88 cmd 186 entry whose own
+     * `rea-output/coros/spec/qa/sport_index_ack.log` (Q1): a non-tag-88 cmd 186 entry whose own
      * `SynRecordInfo.block_header.file_type == SPORT` is a *second* shape sport data can arrive in —
      * the vendor app syncs both `m0.g()` (file params) and `m0.h()` (record params) lists.
      */
@@ -197,7 +197,7 @@ class CorosFileSyncTest {
     }
 
     /**
-     * `scratchpad/sport_index_ack.log` (Q1)'s own worked example: a cmd 186 reply with one tag-88
+     * `rea-output/coros/spec/qa/sport_index_ack.log` (Q1)'s own worked example: a cmd 186 reply with one tag-88
      * `SynFileInfo` entry whose `file_id_arr = [3, 4]` becomes two separate transfers, both with
      * `data_index = 0x58` (88) — told apart only by the `DeviceFileInfo` (`file_id`) trailer, never by
      * `data_index` itself.

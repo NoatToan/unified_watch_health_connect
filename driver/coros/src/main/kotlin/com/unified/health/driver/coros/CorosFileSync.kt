@@ -41,7 +41,7 @@ private sealed interface CorosSyncWorkItem {
      * and anchors [fileKey]'s dedupe identity.
      *
      * [V] DeepSeek re-read of `uc/f1.java:1443-1456`/`vc/h.java:122-183`/`SyncParamKt.java:51-54`
-     * (`scratchpad/record_entry_identity.log`, Q1, asked specifically because an earlier pass had
+     * (`rea-output/coros/spec/qa/record_entry_identity.log`, Q1, asked specifically because an earlier pass had
      * only guessed `block_header.file_index`/`block_id` as plausible candidates): the vendor's own
      * cross-sync "same item" identity for a non-tag-89 record is `start_utc + sport_type +
      * random_flag + device_type + device_id` (`SyncParamKt.getSportName`) plus the block `index` —
@@ -66,7 +66,7 @@ private sealed interface CorosSyncWorkItem {
     companion object {
         /**
          * [V] DeepSeek re-read of `uc/z0.java:36,56,74,78` and `version2/m0.java:502,533`
-         * (`scratchpad/sport_index_ack.log`, settling the open question an earlier re-read had only
+         * (`rea-output/coros/spec/qa/sport_index_ack.log`, settling the open question an earlier re-read had only
          * flagged as a side observation): the cmd 124/125 `data_index` byte for a sport file is the
          * *literal tag* of the cmd 186 reply entry it came from, not a fixed `0` — every tag-88
          * (`SynFileInfo`) entry's `file_id_arr` elements each become their own transfer, all sharing
@@ -76,7 +76,7 @@ private sealed interface CorosSyncWorkItem {
          */
         const val SPORT_DATA_INDEX = 88
 
-        /** `version2/j0.java:20` [V] (`scratchpad/sport_index_ack.log`): hardcoded, never looked up from a cmd 186 reply. */
+        /** `version2/j0.java:20` [V] (`rea-output/coros/spec/qa/sport_index_ack.log`): hardcoded, never looked up from a cmd 186 reply. */
         const val DAILY_DATA_INDEX = 5
     }
 }
@@ -85,7 +85,7 @@ private sealed interface CorosSyncWorkItem {
  * The sync engine `CorosSession.sync()` delegates to once [CorosHoldBackFlag.HISTORY_SYNC_ENABLED]
  * is on (task brief item 2): cmd 186 header query for sport files — both tag-88 `SynFileInfo` files
  * and any other-tag `SynRecordInfo` record whose own header says `file_type == SPORT`
- * (`scratchpad/sport_index_ack.log` Q1) — cmd 124/125 block transfer per file via
+ * (`rea-output/coros/spec/qa/sport_index_ack.log` Q1) — cmd 124/125 block transfer per file via
  * [CorosBlockTransfer], daily (index 5) fetched directly with no header query (§1.9), and
  * incremental-sync state persisted through [credentials]/[credentialWriter] — the same per-device
  * store [CorosSession] already uses for the bind user id (see its own KDoc for why this, not a new
@@ -100,7 +100,7 @@ private sealed interface CorosSyncWorkItem {
  * re-requested at all (Garmin-style whole-file dedup, `GarminFileSync`'s own KDoc); a record entry
  * gets the same whole-item dedup through a *separate* string-keyed set ([completedRecordKeys]) so
  * the two can never collide, but — unlike a tag-88 sport file — never gets a persisted per-entry
- * resume header at all: DeepSeek's own re-read (`scratchpad/record_entry_identity.log`, "practical
+ * resume header at all: DeepSeek's own re-read (`rea-output/coros/spec/qa/record_entry_identity.log`, "practical
  * implication") shows the vendor's per-tag incremental-header cache slot really is keyed by the bare
  * `dataIndex`/tag alone, which for tag 88 would collide every sport file into one slot — the same
  * open question this file's own `SPORT_DATA_INDEX` KDoc already flagged, now with stronger evidence;

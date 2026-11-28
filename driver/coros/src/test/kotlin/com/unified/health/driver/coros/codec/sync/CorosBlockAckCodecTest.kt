@@ -22,7 +22,7 @@ class CorosBlockAckCodecTest {
         assertEquals("00000000 00 00".replace(" ", ""), ack.toHex())
     }
 
-    // Golden bytes from `scratchpad/sport_index_ack.log` (Q2), settling how the three transfer kinds
+    // Golden bytes from `rea-output/coros/spec/qa/sport_index_ack.log` (Q2), settling how the three transfer kinds
     // populate the ack's optional `extra` trailer.
 
     @Test
