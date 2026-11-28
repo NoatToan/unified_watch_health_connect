@@ -14,14 +14,20 @@ are in Vietnamese; code, comments and commit messages are in English.
   - `e2e-flows` — E2E UI flows, mock devices, seeded data, screenshot report
   Give each agent a self-contained brief (goal, files, constraints, how to verify). Independent
   tasks run in parallel; tasks touching the same files run one after another.
-- **Raw RE dumps / vendor app analysis run on DeepSeek via `claude-deepseek -p "<prompt>"`** (D-003):
-  reading `../rea-output/<brand>/` and `docs/re-evidence/<brand>/jadx-base/` to distill evidence. Run it
-  inside the repo with `--permission-mode bypassPermissions < /dev/null`, log to the scratchpad, and pass
-  only the distilled result to the coding agent. `claude-deepseek` is a script on PATH (`~/bin`), so it
-  also works from non-interactive shells. Do not use `claude-personal` for DeepSeek.
+- **Everything under `docs/` goes through DeepSeek via `claude-deepseek -p "<prompt>"`** (D-003):
+  reading, grepping, summarizing or editing protocol specs, analysis, research, `docs/re-evidence/`,
+  `docs/DECISIONS.md` and the rest of `docs/`, plus raw RE dumps in `../rea-output/<brand>/`. Neither this
+  session nor the Sonnet agents read `docs/` directly; they work from DeepSeek's distilled result, which
+  the coding brief carries. Run it inside the repo with `--permission-mode bypassPermissions < /dev/null`,
+  log to the scratchpad, and review `git diff` whenever it edits a doc. `claude-deepseek` is a script on
+  PATH (`~/bin`), so it also works from non-interactive shells. Do not use `claude-personal` for DeepSeek.
+  A session started through `claude-deepseek` (config dir `~/.claude-deepseek`) *is* the DeepSeek worker:
+  it reads `docs/` and the dumps directly, never calls `claude-deepseek` itself, and keeps its scratch
+  files outside the repo.
 - After an agent finishes, review its diff and re-run the checks below before reporting done.
 - Decide autonomously and log each decision in `docs/DECISIONS.md` (`D-<area><nn>`, date,
-  **Chốt** = settled / **Tạm** = provisional, then the reasoning).
+  **Chốt** = settled / **Tạm** = provisional, then the reasoning); draft the entry here and have
+  DeepSeek insert it, like any other docs edit.
 - **Never guess a vendor protocol/message/field number and tag it `[Ext]` without checking
   `docs/re-evidence/<brand>/` first.** Every vendor's own companion app (Garmin Connect, Huawei
   Health, Zepp, …) bundles its full FIT/protocol profile inside the APK, so the real answer is

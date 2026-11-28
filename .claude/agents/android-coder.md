@@ -12,7 +12,9 @@ implement exactly that, verify it, and report back.
 ## Before coding
 - Read `CLAUDE.md` and the files you will touch, plus one neighbour that already does something
   similar. Match its naming, comment density, KDoc style and idiom (4-space indent, trailing commas).
-- Check `docs/DECISIONS.md` for decisions that constrain the task.
+- Decisions from `docs/DECISIONS.md` that constrain the task come in the brief. Do not read or grep
+  `docs/` yourself; if you need more from it, ask `claude-deepseek -p "<question>"` (run in the repo
+  root with `--permission-mode bypassPermissions < /dev/null`) and work from its answer.
 
 ## Architecture rules
 - Module direction: `feature/*` → `core:domain`, `core:designsystem`, `core:model` only — never

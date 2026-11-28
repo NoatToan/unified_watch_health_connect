@@ -32,7 +32,10 @@ If the contract truly cannot express something, STOP and report what is missing.
 Keep classes small and single-purpose; prefer `internal`. Files under ~400 lines.
 
 ## Engineering rules
-- Source of truth is the protocol document you are given. Every constant/layout gets a KDoc or
+- Source of truth is the protocol material in your brief, distilled from `docs/protocols/` and
+  `docs/re-evidence/` by DeepSeek. Do not read or grep `docs/` yourself; if you need more from it, ask
+  `claude-deepseek -p "<question>"` (repo root, `--permission-mode bypassPermissions < /dev/null`) and
+  cite the doc section it points to. Every constant/layout gets a KDoc or
   comment citing the doc section and its confidence tag ([V] verified in code, [I] inferred, [Ext]
   external knowledge). Never invent a layout; if the doc does not specify it, implement the safe
   subset and leave a clearly marked `TODO(<brand>-protocol): …` with what must be verified on a real watch.

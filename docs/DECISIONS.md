@@ -21,6 +21,7 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   Output thô (APK ghép lại, dump decompile) để ngoài git ở `../rea-output/<brand>/`; chỉ bằng chứng đã chắt lọc vào `docs/re-evidence/<brand>/`.
   **Cập nhật 2026-11-08:** việc đọc output thô của rea/jadx (`../rea-output/<brand>/`, `docs/re-evidence/<brand>/`) để chắt lọc bằng chứng không giao cho agent Sonnet đọc trực tiếp — chạy `claude-personal -p "<prompt>"` (model DeepSeek) để đọc/tóm tắt dump trước, agent Sonnet chỉ nhận lại phần đã chắt lọc. Lý do: dump rea/jadx rất lớn, dùng model rẻ hơn (DeepSeek) để nhai thô, giữ ngữ cảnh/chi phí của Sonnet cho việc viết code và ra quyết định.
   **Cập nhật 2026-11-12:** DeepSeek chạy qua lệnh riêng `claude-deepseek -p "<prompt>"` (script `~/bin/claude-deepseek`, config tách riêng `~/.claude-deepseek/settings.json`, model `deepseek-flash[1m]`), không còn dùng `claude-personal` cho DeepSeek. Mọi chỗ ghi "`claude-personal -p` (DeepSeek)" trong log cũ hiểu là `claude-deepseek -p`. `claude-personal` chỉ còn là gói Claude (Sonnet) cho coding. Lý do: tách hẳn endpoint/key DeepSeek khỏi login Claude subscription, gọi được cả từ shell non-interactive (không phụ thuộc alias zsh).
+  **Cập nhật 2026-11-28:** mở rộng phạm vi ra toàn bộ `docs/`: mọi việc đọc, grep, tóm tắt hay sửa nội dung trong `docs/` (protocol spec, analysis, research, `re-evidence/`, `DECISIONS.md`…) và dump thô `../rea-output/<brand>/` đều chạy qua `claude-deepseek -p`. Cả phiên Opus điều phối lẫn agent Sonnet đều không đọc `docs/` trực tiếp, chỉ làm việc từ kết quả DeepSeek đã chắt lọc (brief mang theo); agent Sonnet cần thêm thông tin thì tự gọi `claude-deepseek -p`. Mục quyết định mới do phiên điều phối soạn, DeepSeek chèn vào file, phiên điều phối review `git diff`. Đã cập nhật `CLAUDE.md` và `.claude/agents/{android-coder,wearable-driver-engineer,device-protocol-re}.md`. Lý do: `docs/` rất lớn (dump jadx hàng trăm MB, `DECISIONS.md` gần 1.800 dòng), giữ ngữ cảnh và chi phí của Opus/Sonnet cho điều phối và viết code.
 - **D-004** · 2026-11-06 · Pháp lý — **Chốt**
   Không copy code GPL (Gadgetbridge…), không trích xuất/nhúng key bí mật của vendor; credential chỉ đến từ người dùng (`SessionContext.credentials`).
   Chỉ phục vụ kết nối đồng hồ của chính người dùng.
@@ -233,6 +234,30 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   trong capability negotiation và chọn nhánh theo đó. Driver giữ TODO(coros-protocol) cho cả hai nhánh; ghi nhận
   trong `COROS_IMPLEMENTATION_BRIEF.md §1.2`.
   Lý do: không tự bịa protocol version detection khi chưa có byte-level evidence.
+
+- **D-111** · 2026-11-28 · Khôi phục DEX ẩn của APK COROS 4.11.8 — **Chốt** (thay kết luận "không đọc được" của D-101)
+  Payload ẩn sau DEX vỏ (`classes.dex` từ 0x11060 tới hết file) là 15 ảnh DEX chỉ bị xáo header 0x70 byte và mảng
+  `string_ids`; bảng ID, `class_defs`, `code_item`, `string_data` vẫn là cleartext. Dựng lại header từ `map_list`
+  (đầu DEX = vị trí `map_list` − `map_off`) và `string_ids` theo thứ tự `string_data` → 13/15 DEX hợp lệ với `dexdump`;
+  DEX9 chứa toàn bộ `com.yf.lib.bluetooth` + `com.yf.coros.blecmd` (987 lớp, 6.577 method có bytecode thật, không
+  method rỗng). Thêm 56 `FileDescriptorProto` nhúng trong `libPbSource.so`/`libw4-jni.so`/`libw4-watchface.so`
+  (serialize lại khớp từng byte; gồm `syn_info.proto`, `CRSLDaily.proto`, `CRSLDailySleep.proto`, `sportinfo.proto`).
+  Không viết unpacker cho SDK bảo vệ (tinh thần D-101 giữ nguyên), chỉ dựng lại header tĩnh. Output decompile/proto để
+  ngoài git ở `../rea-output/coros/` (D-102); chỉ bằng chứng đã chắt lọc vào `docs/`.
+  Lý do: biến protocol COROS từ "chỉ có tên lớp" thành có code đầy đủ, mở đường sync BLE trực tiếp như Garmin.
+
+- **D-112** · 2026-11-28 · Hướng go-live COROS sync BLE trực tiếp (ECC council: Architect/Skeptic/Pragmatist/Critic) — **Tạm** (chốt sau cổng bind/auth)
+  (1) Sửa ngay lỗi production, độc lập: bỏ khai `HISTORY_SYNC`, lỗi sync hiển thị câu tiếng Việt ngắn, diagnostics chỉ
+  vào log. (2) Cổng 1 = bind/auth: chắt lọc luồng bind/auth (file:line) trước mọi code codec; nếu bind cần token cấp từ
+  cloud (app không có INTERNET) thì dừng và báo lại. (3) Làm theo lát dọc trên đúng phiên bản protocol của đồng hồ hiện
+  hành: transport + bind + giờ + thông tin máy/pin → hoạt động ngày (bước/HR/calo) → giấc ngủ → HRV/SpO2/stress →
+  bài tập → HR trực tiếp; mỗi lát có test fixture byte-exact. (4) Protobuf: tự viết `.proto` tối giản của mình (package
+  và tên riêng, chỉ field cần dùng), số field/kiểu lấy từ schema đã khôi phục, sinh code bằng Wire; không đưa nguyên
+  file `.proto` của hãng vào repo; Xiaomi giữ `NanoProto`. (5) Cờ hold-back: sync lịch sử COROS chỉ bật ở debug, bản
+  release bật từng lát sau khi đối chiếu byte-for-byte với đồng hồ thật hoặc HCI capture. (6) Cổng go-live = một phiên
+  pair + sync trên đồng hồ COROS thật.
+  Lý do: cả 3 giọng ngoài đồng thuận rủi ro lớn nhất là "sync chạy nhưng ra số sai" và bind có thể cần cloud; Architect
+  đổi khuyến nghị codec (NanoProto → Wire) và tách sửa lỗi production ra trước vì 3/3 giọng cùng chỉ ra.
 
 ## E2E / UI
 
