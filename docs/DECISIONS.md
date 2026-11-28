@@ -4736,3 +4736,39 @@ byte-level parser đều **Tạm**, chờ user tự verify trên Xiaomi Smart Ba
   public listing; và (2) với tier cá nhân, có khả năng còn phải thực sự release app trên AppGallery
   (không chỉ Play Store) để Huawei mở dữ liệu. Đây là gotcha thêm cho M2 (Huawei) trong §5.5, chưa
   tính vào milestone trước đó.
+
+- **D-1224** · 2026-11-29 · `core/demo/.../virtual/coros/`, `app/.../e2e/CorosWatchE2ETest.kt` — **Chốt**
+  Task TE: thêm `CorosVirtualWatch` (watch giả GATT-level, debug/E2E only) + `CorosWatchE2ETest`
+  (mirror `GarminWatchE2ETest`), chạy driver COROS thật (`:driver:coros`) end-to-end qua emulator —
+  không đổi 1 dòng nào trong `driver/coros`. Mô phỏng đủ: CONNECT_BOND (SUCCESS, chưa bind) → SYNC_TIME
+  → DEVICE_PROFILE → cmd 8 thụ động → HR trực tiếp cmd 204/205 (`HRM_BROADCAST`, ack rồi phát mẫu mỗi
+  2s) → engine đồng bộ cmd 124/125/186 phục vụ 1 file sport (W4 block 128 summary/129 lap ×2/GPS
+  100-103+106/126 HR frequency) + 1 daily blob (block header v2 `A5 5A` + record tag 0/1/2/4/10 và
+  tag 8 subtype 0 `fitness_hrv`/3 `rhm`), CRC thật (CRC16-CCITT-FALSE cho block/sub-header, JAMCRC cho
+  `block_crc32`). `dataIndex`/layout ack theo đúng D-1082 (tag 88 cho sport, 5 cho daily, ack
+  `offset|status|dataIndex|extra`) — verify bằng chạy thật, không chỉnh driver để qua được giả lập.
+  **Phụ thuộc mới**: `:core:demo` thêm `implementation(projects.driver.corosProto)` — ngoại lệ duy
+  nhất so với Garmin/Huawei/Zepp (viết lại toàn bộ wire protocol độc lập, không phụ thuộc driver nào):
+  `:driver:coros-proto` là module JVM thuần, chỉ class Wire sinh từ `.proto` của chính repo này, không
+  logic nghiệp vụ vendor nào — dùng lại để khỏi viết tay bộ mã hoá protobuf (varint/length-delimited)
+  một lần nữa, có nguy cơ sai mà không kiểm chứng được; `:driver:coros` (codec/transport/sync) không
+  nằm trong classpath của `:core:demo`.
+  **Lỗi tự phát hiện (đã sửa trong `core:demo`, không phải driver)**: HRV ban đầu không hiện — vì
+  `CorosDailyMapper` (tag 8 subtype 3 `rhm`) **cố ý không** map `hrv_value` sang `HeartRateVariability`
+  (đã ghi rõ trong KDoc của chính mapper); phải phát thêm record tag 8 subtype 0 (`fitness_hrv`) riêng.
+  **Phát hiện ngoài phạm vi task (không sửa)**: tag test `summary_card_*` / `feed_list` / `nav_HEALTH`
+  đã lỗi thời so với UI hiện tại — không có tab "Health" riêng nữa, mọi metric card dùng tag
+  `card_<METRIC>` ngay trong `summary_list` của Home (D-1072/D-1215 đổi UI, test không theo kịp). Xác
+  nhận bằng cách chạy riêng `GarminWatchE2ETest` trên cùng emulator: fail đúng tại
+  `waitForTag("summary_card_HEART_RATE")`, y hệt lỗi `CorosWatchE2ETest` gặp lúc đầu — tức ảnh hưởng ít
+  nhất 5 file test khác (`GarminWatchE2ETest`, `ZeppWatchE2ETest`, `StandardWatchE2ETest`,
+  `UserJourneyE2ETest`, `DemoDataE2ETest`) từ trước khi task này bắt đầu, không phải do thay đổi ở đây.
+  `CorosWatchE2ETest` đã viết lại theo đúng tag hiện tại (`card_<METRIC>` + `summary_list`, không
+  `nav_HEALTH`/`feed_list`); 5 file kia để nguyên, cờ lại cho ai sở hữu chúng.
+  **Verify**: `:core:demo:testDebugUnitTest` + `assembleDebug` + `assembleDebugAndroidTest` pass;
+  `:app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.unified.health.e2e.CorosWatchE2ETest`
+  pass 11/11 bước trên `emulator-5554` (telemax_e2e, API 34) — ảnh Activity cho đúng "Running, 32 min,
+  5.20 km, 410 kcal, 142 bpm" khớp dữ liệu sport file giả lập, chứng minh toàn bộ chuỗi giải mã thật
+  (`CorosW4BlockStream`/`CorosSportSummaryBlock`/`CorosSportLapBlock`/`CorosSportGpsBlocks`/
+  `CorosSportFrequencyBlock`, `CorosDailyRecordScanner`/`CorosDailyMapper`) chạy đúng qua CRC thật, không
+  phải dữ liệu giả ghi thẳng vào Room. Không commit (theo chỉ đạo coordinator, task còn làm thêm).

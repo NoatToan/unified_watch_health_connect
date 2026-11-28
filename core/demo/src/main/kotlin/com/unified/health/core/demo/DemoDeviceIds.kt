@@ -3,6 +3,7 @@ package com.unified.health.core.demo
 import com.unified.health.core.demo.virtual.GarminVirtualWatchIdentity
 import com.unified.health.core.demo.virtual.StandardVirtualWatch
 import com.unified.health.core.demo.virtual.ZeppVirtualWatchIdentity
+import com.unified.health.core.demo.virtual.coros.CorosVirtualWatchIdentity
 import com.unified.health.core.demo.virtual.huawei.HuaweiAuthRequiredVirtualDevice
 import com.unified.health.core.demo.virtual.huawei.HuaweiVirtualDevice
 
@@ -19,5 +20,6 @@ object DemoDeviceIds {
         StandardVirtualWatch.ADDRESS,
         HuaweiVirtualDevice.ADDRESS,
         HuaweiAuthRequiredVirtualDevice.ADDRESS,
+        CorosVirtualWatchIdentity.ADDRESS,
     )
 }
