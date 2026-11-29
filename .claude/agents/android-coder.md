@@ -24,6 +24,14 @@ implement exactly that, verify it, and report back.
 - Every interactive element that a test may touch gets a stable `Modifier.testTag`.
 - No new network access: the app has no INTERNET permission by design.
 - Do not edit `:driver:*` modules or the `core:ble` driver contract unless the task says so.
+- `secret-protocol/api` is public and readable. The sealed sources are only
+  `secret-protocol/impl/build/unlocked/`, `secret-protocol/impl/sealed/` and
+  `~/.unified-health-secret-protocol/`; never read, grep, edit or copy them unless the brief
+  explicitly makes it your task AND the env has `UHA_SECRET_PROTOCOL_READ=1`. The
+  `PreToolUse` hook denies them otherwise. The plaintext stub and `impl/build.gradle.kts` are
+  scaffold and may be edited; never add real protocol source to `impl/src` in plaintext.
+  Public code imports only `secret-protocol/api`; only `:app` depends on
+  `:secret-protocol:impl`.
 - Generated files (`WatchCatalog.kt`, `WatchImages.kt`) come from `scripts/gen_watch_catalog.py`;
   change the generator or its input, not the output.
 

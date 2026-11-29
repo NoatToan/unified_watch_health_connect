@@ -42,8 +42,10 @@ import javax.inject.Inject
  * [XiaomiAuthenticator] for MiWear V2 and V1: the `getBindInfo` probe (protocol §7.1 [V]), the
  * token+nonce session auth (`WearAuthV2`, protocol §6.1 [V]), the no-cloud ECDH local bind
  * (`LocalWearBinderV2`, protocol §7.2 [V]) and V1's `CMD_SEND_USERID` session auth (`WearAuthV1`,
- * protocol §6.2 [V], [authenticateV1]). V2's PSK/cloud bind (§7.3) and V1's cloud bind
- * (`WearBinderV1`, §7.4) both need a cloud bind key this app does not fetch and stay out of scope
+ * protocol §6.2 [V], [authenticateV1]). V2's PSK/cloud bind (§7.3) is performed by the sealed
+ * secret-protocol core (`SecretAuth.xiaomiBind`), not here -- this class only hands the driver the
+ * probe data it needs and re-authenticates with the token that bind returns. V1's cloud bind
+ * (`WearBinderV1`, §7.4) needs a cloud bind key this app does not fetch and stays out of scope
  * (D-1193) -- V1 support here is therefore reauth-only, for a watch already bound through Mi
  * Fitness; see [authenticateV1]'s KDoc.
  *
@@ -92,17 +94,22 @@ internal class XiaomiAuthenticatorImpl internal constructor(
             mac = ha0.mac,
             model = ha0.model,
             did = ha0.did,
+            deviceRandom = ha0.deviceRandom,
         )
     }
 
     override suspend fun authenticateV2(link: XiaomiLink, credentials: CredentialReader): XiaomiAuthResult {
         val token = credentials.get(XiaomiDriver.AUTH_TOKEN.key) ?: throw MissingCredentialException(XiaomiDriver.AUTH_TOKEN)
-        if (token.size != TOKEN_SIZE) {
-            throw AuthenticationException("The stored Xiaomi auth token has ${token.size} bytes; it must be $TOKEN_SIZE (32 hex characters)")
-        }
         // Optional per protocol §6.1 ("required by Wear OS watches, optional for bands"); this
         // driver excludes Wear OS (see XiaomiDriver), so an absent value is expected and fine.
         val appDeviceId = credentials.get(XiaomiDriver.APP_DEVICE_ID.key)?.toString(Charsets.UTF_8)?.takeIf { it.isNotEmpty() }
+        return authenticateV2(link, token, appDeviceId)
+    }
+
+    override suspend fun authenticateV2(link: XiaomiLink, token: ByteArray, appDeviceId: String?): XiaomiAuthResult {
+        if (token.size != TOKEN_SIZE) {
+            throw AuthenticationException("The Xiaomi auth token has ${token.size} bytes; it must be $TOKEN_SIZE (32 hex characters)")
+        }
 
         // Step 1: sendAppVerify (protocol §6.1 [V]).
         val appRandom = randomBytes(W90.RANDOM_SIZE)

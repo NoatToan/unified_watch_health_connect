@@ -33,8 +33,16 @@ import com.unified.health.driver.huawei.codec.LinkParameters
 import com.unified.health.driver.huawei.codec.LiveHeartRateCommands
 import com.unified.health.driver.huawei.codec.PayloadCipher
 import com.unified.health.driver.huawei.codec.Tlv
+import com.unified.health.driver.huawei.codec.TlvCodec
 import com.unified.health.driver.huawei.transport.HuaweiCommandChannel
 import com.unified.health.driver.huawei.transport.TransportTimeouts
+import com.unified.health.secret.api.HuaweiAuthRequest
+import com.unified.health.secret.api.HuaweiAuthResult
+import com.unified.health.secret.api.HuaweiChannel
+import com.unified.health.secret.api.SecretAuth
+import com.unified.health.secret.api.SecretAuthCapability
+import com.unified.health.secret.api.SecretCipherMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -42,6 +50,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Clock
@@ -71,7 +80,7 @@ class HuaweiDriverTest {
 
     @Test
     fun `recognises Huawei and Honor names and the FE86 service`() {
-        val driver = HuaweiDriver(emptySet())
+        val driver = HuaweiDriver(emptySet(), Dispatchers.Default, Clock.systemDefaultZone(), TransportTimeouts())
         assertEquals(RecognitionScore.VENDOR_SERVICE, driver.recognize(Advertisement("A", null, -60, serviceUuids = setOf(HuaweiUuids.SERVICE))))
         for (name in listOf("HUAWEI WATCH GT 4-1A2", "HUAWEI WATCH FIT 3-B1", "HUAWEI Band 8-AB1", "honor band A2-123", "HONOR Band 6-9", "Honor Watch-1")) {
             assertEquals(name, RecognitionScore.NAME, driver.recognize(Advertisement("A", name, -60)))
@@ -116,11 +125,14 @@ class HuaweiDriverTest {
             driver(emptySet()).openSession(watch.gatt, context)
             throw AssertionError("Expected UnsupportedDeviceException")
         } catch (e: UnsupportedDeviceException) {
-            val message = e.message!!
-            assertTrue(message, message.startsWith("Direct BLE is not available for this watch because it requires Huawei's app-level authentication"))
-            assertTrue(message, message.contains("HiChainLite (PIN)"))
-            assertTrue(message, message.contains("auth version 0x0003"))
-            assertTrue(message, message.contains("Health Connect"))
+            // authType 2 → HiChainLite: the message names the PIN + white-box CAK dependency that
+            // this build cannot satisfy and points at the supported Huawei Health path.
+            assertEquals(
+                "This watch uses HiChainLite (PIN). First pairing derives its key from the watch PIN plus " +
+                    "Huawei's white-box CAK; the PIN alone is not enough and the CAK will not be used. " +
+                    "Use Huawei Health + Health Connect.",
+                e.message,
+            )
         }
         // Fails fast: only 0x0101 was attempted; no auth command and no CAK/HiChain traffic.
         assertEquals(listOf("0101"), watch.received.map { it.tag })
@@ -162,6 +174,92 @@ class HuaweiDriverTest {
         assertEquals("070c 0104 00000003".replace(" ", ""), raw(HuaweiSession.RAW_STATUS_FRAME_COUNT).bytes.toHex())
         assertTrue("every write fits the ATT payload", watch.gatt.writes.all { it.value.size <= watch.gatt.maxWriteLength })
         session.close()
+    }
+
+    /**
+     * With the sealed implementation present and advertising HiChain3, [HuaweiSession.open] must
+     * prefer it over an internal authenticator that would also match authType 4. The fake watch
+     * decrypts with the key/mode the sealed result returned, so a wrong installation would fail
+     * the handshake; the 0x0113 exchange proves the [TransportHuaweiChannel] adapter is wired.
+     */
+    @Test
+    fun `sealed auth is preferred over the internal authenticator and installs its key`() = runTest {
+        val sealedKey = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f".hexToBytes()
+        val sealed = FakeSealedAuth(HuaweiAuthResult(sealedKey, SecretCipherMode.AES_GCM))
+        val internal = FakeAuthenticator(HuaweiAuthMode.HICHAIN3)
+        val watch = FakeWatch(authType = 4, replyKey = sealedKey, replyCipherMode = CipherMode.AES_GCM)
+        val driver = HuaweiDriver(
+            setOf(internal),
+            StandardTestDispatcher(testScheduler),
+            clock,
+            TransportTimeouts(),
+            sealedAuths = setOf(sealed),
+        )
+
+        val session = driver.openSession(watch.gatt, context) as HuaweiSession
+
+        val request = sealed.request!!
+        assertEquals("AA:BB:CC:DD:EE:FF", request.address)
+        assertEquals(randA, request.randA.toHex())
+        assertEquals(3, request.authVersion)
+        assertEquals(4, request.authType)
+        assertNull(request.bondStatus)
+        assertNull("the internal authenticator must not run when sealed auth matched", internal.seenRandA)
+        // 0x0113 travels through the adapter as bare TLVs and gets the watch's TLVs back.
+        assertEquals(listOf(Tlv.u8(1, 1)), watch.received.single { it.tag == "0113" }.tlvs)
+        val authReply = TlvCodec.decode(sealed.exchanged!!)
+        assertEquals(HuaweiCommand.SUCCESS_CODE, authReply.single { it.tag == HuaweiCommand.ERROR_TAG }.uint())
+        // The handshake continues encrypted with the sealed key in GCM.
+        assertEquals(listOf("0101", "0113", "0107", "0105", "0102", "0103", "0132"), watch.received.map { it.tag })
+        assertFalse("auth exchange must stay clear text", "0113" in watch.encryptedTags)
+        assertEquals(setOf("0107", "0105", "0102", "0103", "0132"), watch.encryptedTags.toSet())
+        assertEquals(4, session.configuration.linkParameters.authType)
+        session.close()
+    }
+
+    @Test
+    fun `authVersion 0 skips authentication even when a sealed implementation is bound`() = runTest {
+        val sealed = FakeSealedAuth(HuaweiAuthResult(ByteArray(32), SecretCipherMode.AES_GCM))
+        val watch = FakeWatch(authVersion = 0, authType = 4)
+        val driver = HuaweiDriver(
+            emptySet(),
+            StandardTestDispatcher(testScheduler),
+            clock,
+            TransportTimeouts(),
+            sealedAuths = setOf(sealed),
+        )
+
+        driver.openSession(watch.gatt, context).close()
+
+        assertNull("authVersion 0 must not consult sealed auth", sealed.request)
+        assertTrue("the no-auth path stays clear text", watch.encryptedTags.isEmpty())
+    }
+
+    @Test
+    fun `sealed auth reporting unsupported fails fast without the internal fallback`() = runTest {
+        val unavailable = object : SecretAuth {
+            override val vendors = setOf(WearableVendor.HUAWEI)
+            override val implementationId = "sealed-unavailable"
+            override val capabilities = setOf(SecretAuthCapability.HUAWEI_HICHAIN3)
+        }
+        val internal = FakeAuthenticator(HuaweiAuthMode.HICHAIN3)
+        val watch = FakeWatch(authType = 4)
+        val driver = HuaweiDriver(
+            setOf(internal),
+            StandardTestDispatcher(testScheduler),
+            clock,
+            TransportTimeouts(),
+            sealedAuths = setOf(unavailable),
+        )
+
+        try {
+            driver.openSession(watch.gatt, context)
+            throw AssertionError("Expected UnsupportedDeviceException")
+        } catch (e: UnsupportedDeviceException) {
+            assertEquals("sealed-unavailable does not implement Huawei auth", e.message)
+        }
+        assertNull("a selected sealed implementation must not fall back", internal.seenRandA)
+        assertEquals(listOf("0101"), watch.received.map { it.tag })
     }
 
     @Test
@@ -334,13 +432,33 @@ class HuaweiDriverTest {
     private fun TestScope.driver(authenticators: Set<HuaweiAuthenticator>) =
         HuaweiDriver(authenticators, StandardTestDispatcher(testScheduler), clock, TransportTimeouts())
 
-    private inner class FakeAuthenticator : HuaweiAuthenticator {
-        override val mode = HuaweiAuthMode.HICHAIN_LITE
+    private inner class FakeAuthenticator(
+        override val mode: HuaweiAuthMode = HuaweiAuthMode.HICHAIN_LITE,
+    ) : HuaweiAuthenticator {
         var seenRandA: String? = null
 
         override suspend fun authenticate(channel: HuaweiCommandChannel, link: LinkParameters, context: SessionContext): HuaweiSessionKeys {
             seenRandA = link.randA?.toHex()
             return HuaweiSessionKeys(workKey, ivCounterSeed = 5)
+        }
+    }
+
+    /** Sealed-auth double: records the mapped request and does one clear-text exchange first. */
+    private inner class FakeSealedAuth(
+        private val result: HuaweiAuthResult,
+    ) : SecretAuth {
+        override val vendors = setOf(WearableVendor.HUAWEI)
+        override val implementationId = "sealed-test"
+        override val capabilities = setOf(SecretAuthCapability.HUAWEI_HICHAIN3)
+        override val priority = 100
+
+        var request: HuaweiAuthRequest? = null
+        var exchanged: ByteArray? = null
+
+        override suspend fun huaweiAuth(channel: HuaweiChannel, request: HuaweiAuthRequest): HuaweiAuthResult {
+            this.request = request
+            exchanged = channel.exchange(0x01, 0x13, TlvCodec.encode(listOf(Tlv.u8(1, 1))), timeoutMs = 2_000)
+            return result
         }
     }
 
@@ -352,6 +470,9 @@ class HuaweiDriverTest {
         rejectOptional: Boolean = false,
         authVersion: Int = 3,
         authType: Int = 2,
+        /** Key/mode the fake watch uses for encrypted replies; override for the sealed-auth test. */
+        replyKey: ByteArray = workKey,
+        replyCipherMode: CipherMode = CipherMode.AES_CBC_PKCS5,
         supportOptionalCommands: Boolean = false,
         supportLiveHeartRate: Boolean = false,
         extra: List<GattCharacteristic> = emptyList(),
@@ -370,7 +491,7 @@ class HuaweiDriverTest {
         val received = mutableListOf<HuaweiCommand>()
         val encryptedTags = mutableListOf<String>()
         private val reassembler = FrameReassembler()
-        private val cipher = PayloadCipher(workKey, CipherMode.AES_CBC_PKCS5, IvGenerator(null))
+        private val cipher = PayloadCipher(replyKey, replyCipherMode, IvGenerator(null))
 
         /** Link parameters: maxFrame 64, singleFrame 244, interval 10, the configured auth fields, CBC. */
         private val linkResponse =
@@ -399,6 +520,9 @@ class HuaweiDriverTest {
                         "0137" -> sendCommand(HuaweiCommand(1, 0x37, listOf(expandCapabilityFather())))
                         "013C", "0112" -> sendCommand(HuaweiCommand(DeviceConfigCommands.SERVICE_ID, command.commandId, listOf(successTlv())))
                         "0105" -> sendClear(if (timeSyncError) "0105 7f040001a9ca" else "0105 7f04000186a0")
+                        // One clear-text auth command so the sealed-auth test can round-trip through
+                        // TransportHuaweiChannel; the payload is irrelevant, only the reply matters.
+                        "0113" -> sendPayload(HuaweiCommand(0x01, 0x13, listOf(successTlv())).encode(), encrypt = false)
                         "0132" -> sendClear("0132 0104 65000000")
                         "0108" -> sendClear("0108 0101 44") // 68 %
                         "1712" -> {

@@ -11,13 +11,22 @@ import com.unified.health.core.ble.driver.WearableSession
 import com.unified.health.core.ble.gatt.GattClient
 import com.unified.health.core.ble.gatt.StandardGattReader
 import com.unified.health.core.ble.gatt.StandardUuids
+import com.unified.health.core.ble.pairing.PairingCodeRequester
 import com.unified.health.core.model.DeviceCapability
 import com.unified.health.core.model.DeviceInfo
 import com.unified.health.core.model.HealthRecord
 import com.unified.health.core.model.WearableVendor
+import com.unified.health.driver.huawei.auth.HuaweiAuthDiagnosticSink
 import com.unified.health.driver.huawei.auth.HuaweiAuthMode
 import com.unified.health.driver.huawei.auth.HuaweiAuthenticator
+import com.unified.health.driver.huawei.auth.TransportHuaweiChannel
+import com.unified.health.driver.huawei.auth.authDiagnosticLine
+import com.unified.health.driver.huawei.auth.capabilityFor
+import com.unified.health.driver.huawei.auth.cipherModeOr
+import com.unified.health.driver.huawei.auth.huaweiAuthRequest
+import com.unified.health.driver.huawei.auth.pathFor
 import com.unified.health.driver.huawei.auth.selectFor
+import com.unified.health.driver.huawei.auth.unsupportedAuthMessage
 import com.unified.health.driver.huawei.codec.CipherMode
 import com.unified.health.driver.huawei.codec.DeviceConfigCommands
 import com.unified.health.driver.huawei.codec.FitnessCommands
@@ -31,6 +40,10 @@ import com.unified.health.driver.huawei.codec.PayloadCipher
 import com.unified.health.driver.huawei.transport.FrameSettings
 import com.unified.health.driver.huawei.transport.HuaweiTransport
 import com.unified.health.driver.huawei.transport.TransportTimeouts
+import com.unified.health.secret.api.SecretAuth
+import com.unified.health.secret.api.SecretAuthCapability
+import com.unified.health.secret.api.UnsupportedSecretAuthException
+import com.unified.health.secret.api.select
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -56,9 +69,23 @@ import java.time.Instant
  *
  * A watch that reports `authenticVersion == 0` takes the vendor's "no app auth" branch
  * ([V] `cke.java:60-65`): the driver skips authentication, sends the handshake in clear text and
- * works with the full session. A non-zero version without a matching [HuaweiAuthenticator]
- * (production ships none) fails fast with a precise [UnsupportedDeviceException] — this driver
- * deliberately has no CAK/HiChain implementation.
+ * works with the full session. That branch is vendor debug-branch parity, not production
+ * support: it is unverified on hardware, and the release Huawei Health app authenticates every
+ * watch.
+ *
+ * For a non-zero version the sealed [SecretAuth] implementation is tried first: its capability is
+ * chosen from 0x0101 TLV 7 (see `capabilityFor`) and, when selected, it runs the whole auth
+ * exchange over [TransportHuaweiChannel] and returns the work key. The internal
+ * [HuaweiAuthenticator] set stays as the debug/test fallback (production ships none); with the
+ * plaintext stub — which advertises no capability — nothing changes: a version without a matching
+ * authenticator fails fast with a mechanism-specific [UnsupportedDeviceException] pointing at
+ * Huawei Health + Health Connect, because this driver itself deliberately has no CAK/HiChain
+ * implementation. The sealed bundle is what supplies it.
+ *
+ * Every connection logs exactly one greppable `HuaweiAuthDiag …` INFO line after 0x0101 and
+ * before auth runs: the link's auth version/type, bond status and encryption method, the implied
+ * auth `mode`, and the selected `path` (`skip-auth`, `sealed`, `vendor-auth`, `unsupported`).
+ * It carries no key material.
  *
  * Watch-initiated messages are routed to [router] for the whole session; service 23 command 3
  * notifications additionally feed [liveHeartRate].
@@ -212,7 +239,8 @@ internal class HuaweiSession private constructor(
     }
 
     companion object {
-        private const val TAG = "HuaweiSession"
+        /** Logcat tag; also used by the production [HuaweiAuthDiagnosticSink.Logcat]. */
+        internal const val TAG = "HuaweiSession"
 
         /** Vendor branch "Device do not need authentic after check device available" [V] `cke.java:60-65`. */
         private const val NO_APP_AUTH_VERSION = 0
@@ -228,14 +256,23 @@ internal class HuaweiSession private constructor(
         /**
          * Runs the handshake. On any failure the session scope is cancelled and the exception
          * rethrown; the caller closes [gatt].
+         *
+         * [sealedAuths] comes from the `:secret-protocol:api` multibinding and is consulted first
+         * for a non-zero auth version; [authenticators] is the internal debug/test fallback and
+         * [pairingCodes] is handed to the sealed implementation for the HiChainLite PIN flow.
+         * [diagnostics] receives the one-line `HuaweiAuthDiag` summary after 0x0101; production
+         * writes it to logcat and tests capture it.
          */
         suspend fun open(
             gatt: GattClient,
             context: SessionContext,
             authenticators: Set<HuaweiAuthenticator>,
+            sealedAuths: Set<SecretAuth>,
+            pairingCodes: PairingCodeRequester,
             dispatcher: CoroutineDispatcher,
             clock: Clock,
             timeouts: TransportTimeouts,
+            diagnostics: HuaweiAuthDiagnosticSink = HuaweiAuthDiagnosticSink.Logcat,
         ): HuaweiSession {
             val write = gatt.findCharacteristic(HuaweiUuids.WRITE, HuaweiUuids.SERVICE)
             val notify = gatt.findCharacteristic(HuaweiUuids.NOTIFY, HuaweiUuids.SERVICE)
@@ -249,26 +286,64 @@ internal class HuaweiSession private constructor(
                 transport.start()
                 val link = negotiateLink(transport)
                 transport.frameSettings = FrameSettings(link)
-                Log.i(
-                    TAG,
-                    "Auth capability: authVersion=%d (0x%04x), authType=%d, TLV17=%s, bondStatus=%s, encryption=%d".format(
-                        link.authVersion, link.authVersion, link.authType, link.authKeyInfoFlag, link.bondStatus, link.encryptionMethod,
+
+                // The sealed implementation is authoritative when it advertises the capability;
+                // the internal set remains for debug/test authenticators.
+                val capability = if (link.authVersion == NO_APP_AUTH_VERSION) null else capabilityFor(link)
+                val sealedAuth = capability?.let { sealedAuths.select(WearableVendor.HUAWEI, it) }
+                val vendorAuthenticator = if (link.authVersion == NO_APP_AUTH_VERSION || sealedAuth != null) {
+                    null
+                } else {
+                    authenticators.selectFor(link)
+                }
+
+                // Exactly one greppable INFO line per connection, after 0x0101 and before auth
+                // runs. It names the selection outcome and never carries keys, PINs or randoms.
+                diagnostics.report(
+                    authDiagnosticLine(
+                        link = link,
+                        path = pathFor(
+                            authVersion = link.authVersion,
+                            sealedSelected = sealedAuth != null,
+                            vendorAuthenticatorSelected = vendorAuthenticator != null,
+                        ),
+                        sealedImplementationId = sealedAuth?.implementationId,
                     ),
                 )
 
                 // The vendor still generates randB/token before checking authVersion, but only this
                 // branch matters: version 0 means "device does not need authentic" [V] cke.java:60-65.
-                val encrypted = if (link.authVersion == NO_APP_AUTH_VERSION) {
-                    Log.i(TAG, "authVersion 0: watch requires no app authentication; continuing in clear text")
-                    false
-                } else {
-                    val authenticator = authenticators.selectFor(link) ?: throw unsupportedAuth(link)
-                    Log.i(TAG, "Authenticating with ${authenticator.mode.label}")
-                    val keys = authenticator.authenticate(transport, link, context)
-                    val cipherMode = keys.cipherMode
-                        ?: if (authenticator.mode == HuaweiAuthMode.HICHAIN3) CipherMode.AES_GCM else link.cipherMode
-                    transport.cipher = PayloadCipher(keys.workKey, cipherMode, IvGenerator(keys.ivCounterSeed))
-                    true
+                val encrypted = when {
+                    link.authVersion == NO_APP_AUTH_VERSION -> {
+                        Log.i(TAG, "authVersion 0: watch requires no app authentication; continuing in clear text")
+                        false
+                    }
+                    sealedAuth != null -> {
+                        val result = try {
+                            sealedAuth.huaweiAuth(
+                                TransportHuaweiChannel(transport),
+                                huaweiAuthRequest(link, context, pairingCodes),
+                            )
+                        } catch (e: UnsupportedSecretAuthException) {
+                            throw UnsupportedDeviceException(
+                                e.message ?: "The sealed Huawei auth implementation is unavailable",
+                            )
+                        }
+                        val cipherMode = result.cipherModeOr(
+                            if (capability == SecretAuthCapability.HUAWEI_HICHAIN3) CipherMode.AES_GCM else link.cipherMode,
+                        )
+                        transport.cipher = PayloadCipher(result.workKey, cipherMode, IvGenerator(result.ivCounterSeed))
+                        true
+                    }
+                    vendorAuthenticator != null -> {
+                        Log.i(TAG, "Authenticating with ${vendorAuthenticator.mode.label}")
+                        val keys = vendorAuthenticator.authenticate(transport, link, context)
+                        val cipherMode = keys.cipherMode
+                            ?: if (vendorAuthenticator.mode == HuaweiAuthMode.HICHAIN3) CipherMode.AES_GCM else link.cipherMode
+                        transport.cipher = PayloadCipher(keys.workKey, cipherMode, IvGenerator(keys.ivCounterSeed))
+                        true
+                    }
+                    else -> throw UnsupportedDeviceException(unsupportedAuthMessage(link))
                 }
 
                 val configuration = DeviceConfigurator.configure(transport, clock, link, encrypted)
@@ -288,17 +363,6 @@ internal class HuaweiSession private constructor(
             }
             Log.i(TAG, "Link negotiated: $link")
             return link
-        }
-
-        private fun unsupportedAuth(link: LinkParameters): UnsupportedDeviceException {
-            val modes = HuaweiAuthMode.candidatesFor(link.authType).joinToString(" / ") { it.label }
-            val auth = "auth type ${link.authType}, auth version 0x%04x".format(link.authVersion)
-            val keyHint = if (link.keyMissing) " The watch also reports lost bond keys: unpair it in Android Bluetooth settings." else ""
-            return UnsupportedDeviceException(
-                "Direct BLE is not available for this watch because it requires Huawei's app-level authentication " +
-                    "($modes; $auth). This driver does not implement CAK/HiChain authentication; " +
-                    "sync this watch through Huawei Health and Health Connect instead." + keyHint,
-            )
         }
     }
 }

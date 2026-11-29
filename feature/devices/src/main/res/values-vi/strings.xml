@@ -37,6 +37,10 @@
     <string name="pairing_code_label">Mã</string>
     <string name="pairing_code_confirm">Ghép nối</string>
 
+    <string name="pairing_pin_title">Mã PIN ghép nối</string>
+    <string name="pairing_pin_message">Nhập mã PIN %1$d–%2$d chữ số hiện trên %3$s.</string>
+    <string name="pairing_pin_label">PIN</string>
+
     <string name="credential_hex_label">32 ký tự hex</string>
     <string name="credential_generate">Tạo khóa mới và gán cho đồng hồ này</string>
 

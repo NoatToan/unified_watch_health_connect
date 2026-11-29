@@ -1,5 +1,6 @@
 package com.unified.health.feature.devices
 
+import com.unified.health.core.ble.gatt.BluetoothUnavailableException
 import com.unified.health.core.domain.repository.PairingCodeBroker
 import com.unified.health.core.domain.repository.WearableDeviceRepository
 import com.unified.health.core.model.ConnectionState
@@ -14,6 +15,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -23,6 +25,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -33,11 +36,15 @@ class DevicesViewModelTest {
 
     private class FakeRepository : WearableDeviceRepository {
         val scanFlow = MutableStateFlow<List<DiscoveredDevice>>(emptyList())
+
+        /** When set, [scan] fails immediately, like the real scanner with Bluetooth off. */
+        var scanFailure: Throwable? = null
         val paired = mutableListOf<DiscoveredDevice>()
         override val pairedDevices: Flow<List<WearableDevice>> = MutableStateFlow(emptyList())
         override val connectionState: Flow<ConnectionState> = MutableStateFlow(ConnectionState.Disconnected)
         override val syncState: Flow<SyncState> = MutableStateFlow(SyncState.Idle)
-        override fun scan(): Flow<List<DiscoveredDevice>> = scanFlow
+        override fun scan(): Flow<List<DiscoveredDevice>> =
+            scanFailure?.let { error -> flow { throw error } } ?: scanFlow
         override suspend fun pair(device: DiscoveredDevice): Result<WearableDevice> {
             paired += device
             return Result.success(WearableDevice(device.macAddress, device.name, device.macAddress, device.vendor))
@@ -270,5 +277,30 @@ class DevicesViewModelTest {
         vm.findByMacAddress("aa:bb:cc:dd:ee:ff")
 
         assertEquals(listOf("AA:BB:CC:DD:EE:FF"), repository.paired.map { it.macAddress })
+    }
+
+    @Test
+    fun `a scan with Bluetooth off shows a message and stops scanning instead of crashing`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFailure = BluetoothUnavailableException("Bluetooth is turned off")
+
+        vm.startScan()
+
+        assertFalse(vm.uiState.value.isScanning)
+        assertTrue(vm.uiState.value.userMessage.orEmpty().contains("Bluetooth is off"))
+    }
+
+    @Test
+    fun `a QR find with Bluetooth off sets the message and times out instead of crashing`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFailure = BluetoothUnavailableException("Bluetooth is turned off")
+
+        vm.onQrCodeScanned("macAddress=AABBCCDDEEFF&pnpNumber=1&pnpVersion=2")
+
+        assertTrue(vm.uiState.value.userMessage.orEmpty().contains("Bluetooth is off"))
+        assertEquals(QrFindStatus.TIMED_OUT, vm.uiState.value.qrFind?.status)
+        assertTrue(repository.paired.isEmpty())
     }
 }

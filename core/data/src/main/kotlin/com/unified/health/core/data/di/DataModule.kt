@@ -15,12 +15,15 @@ import com.unified.health.core.data.datastore.DataStoreUserPreferencesRepository
 import com.unified.health.core.data.healthconnect.HealthConnectManager
 import com.unified.health.core.data.link.DefaultDeviceLinkKeeper
 import com.unified.health.core.data.live.DefaultLiveHealthRepository
+import com.unified.health.core.data.pairing.DefaultBindConfirmBroker
 import com.unified.health.core.data.pairing.DefaultPairingCodeBroker
 import com.unified.health.core.data.gear.RemoteGearRepository
 import com.unified.health.core.data.races.RemoteRacesRepository
+import com.unified.health.core.domain.repository.BindConfirmBroker
 import com.unified.health.core.domain.repository.DeviceLinkKeeper
 import com.unified.health.core.domain.repository.LiveHealthRepository
 import com.unified.health.core.data.repository.DefaultWearableDeviceRepository
+import com.unified.health.core.ble.pairing.BindConfirmRequester
 import com.unified.health.core.ble.pairing.PairingCodeRequester
 import com.unified.health.core.domain.repository.PairingCodeBroker
 import com.unified.health.core.data.repository.LocalHealthDataRepository
@@ -72,6 +75,13 @@ internal abstract class DataBindingsModule {
 
     @Binds
     abstract fun bindPairingCodeRequester(impl: DefaultPairingCodeBroker): PairingCodeRequester
+
+    /** Out-of-band bind confirmation (Xiaomi bind): one implementation serves both sides. */
+    @Binds
+    abstract fun bindBindConfirmBroker(impl: DefaultBindConfirmBroker): BindConfirmBroker
+
+    @Binds
+    abstract fun bindBindConfirmRequester(impl: DefaultBindConfirmBroker): BindConfirmRequester
 
     @Binds
     @Singleton

@@ -35,6 +35,9 @@ Thumbs.db
 docs/apks/
 docs/re-analysis/
 
+# Sealed secret-protocol bundle and owner key material are local only; never push.
+secret-protocol/impl/sealed/
+
 # Claude Code session state and local settings
 .claude/state/
 .claude/worktrees/

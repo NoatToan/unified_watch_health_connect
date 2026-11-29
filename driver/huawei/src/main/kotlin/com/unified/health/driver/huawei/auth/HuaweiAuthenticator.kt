@@ -11,6 +11,15 @@ import com.unified.health.driver.huawei.transport.HuaweiCommandChannel
  * - [LEGACY_HMAC] and the Kn step of [HICHAIN_LITE] need the CAK hidden in Huawei Health's
  *   white-box (`HealthWhiteBoxManager`), which this project must not extract;
  * - [HICHAIN] / [HICHAIN3] run the native OpenHarmony `deviceauth` PAKE (`libhichain_sdk_jni.so`).
+ *
+ * ## Status
+ * No internal strategy ships in the release app: a sealed [com.unified.health.secret.api.SecretAuth]
+ * is tried first and this set exists only so a debug/test build can plug one in. Without either, a
+ * watch with a non-zero auth version fails with a mechanism-specific
+ * [com.unified.health.core.ble.driver.UnsupportedDeviceException] pointing at Huawei Health +
+ * Health Connect. The `authVersion == 0` skip path in
+ * [com.unified.health.driver.huawei.HuaweiSession] is vendor debug-branch parity, unverified on
+ * hardware (the release app authenticates every watch); it is not production support.
  */
 internal enum class HuaweiAuthMode(val label: String) {
     /** 0x0113 AccessValidityAuth HMAC challenge-response. [V] `cke.java:44-83`, `ckd.java` */

@@ -55,6 +55,10 @@ dependencies {
     implementation(projects.driver.coros)
     implementation(projects.driver.xiaomi)
 
+    // Secret-protocol boundary: public contract + the sealed impl module (stub until unsealed).
+    implementation(projects.secretProtocol.api)
+    implementation(projects.secretProtocol.impl)
+
     // Simulated "Demo watch" + demo-data seeder: debug/androidTest only, never in release (D-006, D-201).
     debugImplementation(projects.core.demo)
 

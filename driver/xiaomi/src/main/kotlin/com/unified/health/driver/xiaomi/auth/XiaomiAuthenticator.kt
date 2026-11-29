@@ -42,6 +42,19 @@ internal interface XiaomiAuthenticator {
     suspend fun authenticateV2(link: XiaomiLink, credentials: CredentialReader): XiaomiAuthResult
 
     /**
+     * V2 session auth with an explicit [token], for the immediate re-auth right after a sealed
+     * PSK/cloud bind has just produced it (see `XiaomiDriver`'s PSK branch). Runs exactly the same
+     * protocol §6.1 [V] steps as the [credentials] overload, which delegates here; the only
+     * difference is where the token and the optional app device id come from.
+     *
+     * @param token the permanent 16-byte bind token; keep it in memory only, never log it.
+     * @param appDeviceId sent in `w90` when non-empty/not null; some firmwares require it.
+     * @throws com.unified.health.core.ble.driver.AuthenticationException if [token] is not
+     *  [XiaomiAuthenticatorImpl.TOKEN_SIZE] bytes or the watch rejects the handshake.
+     */
+    suspend fun authenticateV2(link: XiaomiLink, token: ByteArray, appDeviceId: String?): XiaomiAuthResult
+
+    /**
      * V2 local (no-cloud) bind (protocol §7.2 [V], `LocalWearBinderV2`): ECDH-P256 + HKDF, run only
      * when [probeBindMode] reports [XiaomiBindProbe.verifyMode] `== 2`. Persists the new token/
      * appDeviceId/userId via [credentialWriter] on success.
@@ -82,7 +95,9 @@ internal interface XiaomiAuthenticator {
 
 /**
  * `ha0` (protocol §7.1 [V]): which bind mode the watch offers. [verifyMode] `1` = PSK/cloud,
- * `2` = local ECDH (the only no-cloud path). [oobMode] `0`/`2`/`3` (`3` = button confirm on the watch).
+ * `2` = local ECDH (the only no-cloud path). [oobMode] `0`/`2`/`3` (`3` = button confirm on the
+ * watch). [deviceRandom] is the watch's field-6 bind nonce, handed to the sealed PSK/cloud bind;
+ * never log it.
  */
 internal data class XiaomiBindProbe(
     val verifyMode: Int,
@@ -91,6 +106,7 @@ internal data class XiaomiBindProbe(
     val mac: String?,
     val model: String?,
     val did: String?,
+    val deviceRandom: ByteArray? = null,
 )
 
 /**

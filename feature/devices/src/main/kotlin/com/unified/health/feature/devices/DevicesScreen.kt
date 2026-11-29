@@ -601,28 +601,50 @@ private fun CredentialDialog(
 @Composable
 private fun PairingCodeDialog(request: PairingCodeRequest, onSubmit: (String) -> Unit, onCancel: () -> Unit) {
     var code by rememberSaveable(request) { mutableStateOf("") }
+    // Huawei/HiChain3 watches show a PIN that may be 4–6 digits; Garmin and the OS bond variants
+    // keep the exact-length wording they had before minLength existed.
+    val variableLength = request.minLength < request.maxLength
     AlertDialog(
         onDismissRequest = onCancel,
-        title = { Text(stringResource(R.string.pairing_code_title)) },
+        title = { Text(stringResource(if (variableLength) R.string.pairing_pin_title else R.string.pairing_code_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                 Text(
-                    stringResource(R.string.pairing_code_message, request.maxLength, request.deviceName),
+                    if (variableLength) {
+                        stringResource(R.string.pairing_pin_message, request.minLength, request.maxLength, request.deviceName)
+                    } else {
+                        stringResource(R.string.pairing_code_message, request.maxLength, request.deviceName)
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 OutlinedTextField(
                     value = code,
                     onValueChange = { input -> code = input.filter(Char::isDigit).take(request.maxLength) },
                     singleLine = true,
-                    label = { Text(stringResource(R.string.pairing_code_label)) },
+                    label = { Text(stringResource(if (variableLength) R.string.pairing_pin_label else R.string.pairing_code_label)) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.testTag("pairing_code_input"),
                 )
             }
         },
-        confirmButton = { TextButton(onClick = { onSubmit(code) }, enabled = code.length == request.maxLength) { Text(stringResource(R.string.pairing_code_confirm)) } },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(DesignSystemR.string.action_cancel)) } },
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(code) },
+                enabled = request.isCompleteCode(code),
+                modifier = Modifier.testTag("pairing_code_confirm"),
+            ) { Text(stringResource(R.string.pairing_code_confirm)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onCancel, modifier = Modifier.testTag("pairing_code_cancel")) {
+                Text(stringResource(DesignSystemR.string.action_cancel))
+            }
+        },
     )
 }
+
+/** True when [code] can be submitted: digit-only and within the request's accepted digit count. */
+internal fun PairingCodeRequest.isCompleteCode(code: String): Boolean =
+    code.length in minLength..maxLength && code.all(Char::isDigit)
 
 /**
  * D-1200: the only add-device entry point while nothing is paired — one card, one clear hierarchy

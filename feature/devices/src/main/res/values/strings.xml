@@ -40,6 +40,11 @@
     <string name="pairing_code_label">Code</string>
     <string name="pairing_code_confirm">Pair</string>
 
+    <!-- A PIN whose digit count varies (Huawei/HiChain3, 4–6 digits). -->
+    <string name="pairing_pin_title">Pairing PIN</string>
+    <string name="pairing_pin_message">Enter the %1$d–%2$d digit PIN shown on %3$s.</string>
+    <string name="pairing_pin_label">PIN</string>
+
     <string name="credential_hex_label">32 hex digits</string>
     <string name="credential_generate">Create a new key and bind this watch</string>
 

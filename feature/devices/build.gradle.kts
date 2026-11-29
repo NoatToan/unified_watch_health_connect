@@ -7,6 +7,11 @@ android {
 }
 
 dependencies {
+    // The scan flow surfaces BluetoothUnavailableException when Bluetooth is off or a permission
+    // was revoked; the ViewModel catches that type so the scan fails with a message instead of
+    // crashing the process.
+    implementation(projects.core.ble)
+
     // "Pair with QR code": CameraX preview/analysis + ZXing decoder (no Google Play Services
     // dependency, needed so Huawei phones without GMS can still scan). D-900, docs/DECISIONS.md.
     implementation(libs.androidx.camera.core)

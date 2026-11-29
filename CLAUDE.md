@@ -36,6 +36,26 @@ are in Vietnamese; code, comments and commit messages are in English.
   is the cautionary example: three FIT message/field numbers were guessed `[Ext]` and two of three
   turned out wrong, discoverable by grepping evidence already on disk.
 
+## Secret protocol module (sealed auth/bind core)
+- `secret-protocol/api` is **public and readable**: `SecretAuth`, `HuaweiChannel`,
+  `XiaomiChannel`, request/result types. Public drivers import only this module.
+- `secret-protocol/impl` is **sealed**: the Huawei HiChain3 and Xiaomi PSK/cloud bind core. Its
+  real source is a GPG-encrypted bundle (`impl/sealed/*.gpg`) decrypted only into
+  `impl/build/unlocked/` during an unlocked build. Do **not** read, grep, edit or copy
+  `impl/build/unlocked/`, `impl/sealed/`, or `~/.unified-health-secret-protocol/` unless the
+  machine env has `UHA_SECRET_PROTOCOL_READ=1`; the `PreToolUse` hook enforces this. The
+  plaintext stub and `impl/build.gradle.kts` are public scaffolding (no secrets) and may be read
+  and edited normally; never add real protocol source to `impl/src` in plaintext.
+- Builds with the sealed core need `UHA_SECRET_PROTOCOL_KEY` in the env (never commit it). With
+  no key/bundle the impl module compiles the stub only and drivers keep their current
+  unsupported-auth behaviour.
+- Owner workflow: `scripts/secret-protocol-work.sh` (decrypt to
+  `~/.unified-health-secret-protocol`), edit, `scripts/secret-protocol-seal.sh` (re-encrypt).
+  Only `:app` depends on `:secret-protocol:impl`; drivers depend on `:secret-protocol:api`.
+- The sealed core is clean-path only: never put a vendor CAK/white-box key, signing key,
+  `libhichain_sdk_jni.so`, or token extracted from a vendor log in it (D-1226). Encryption does
+  not change the (c) boundary.
+
 ## Build & test
 ```
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21   # JDK 27 is not supported by AGP; the system x86 JDK cannot run here

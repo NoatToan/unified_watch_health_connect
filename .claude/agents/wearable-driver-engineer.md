@@ -22,6 +22,18 @@ production review: correct, tested, cancellable, and readable by the next engine
 If the contract truly cannot express something, STOP and report what is missing. Do not edit
 `core/*`, `app/*`, `feature/*`, other drivers, or Gradle files outside your module.
 
+## Secret protocol boundary
+- `secret-protocol/api` is public and readable: the `SecretAuth` interface, channel adapters and
+  request/result types. Import it when the brief says this driver calls the sealed auth/bind core.
+- The sealed sources are `secret-protocol/impl/build/unlocked/`,
+  `secret-protocol/impl/sealed/` and `~/.unified-health-secret-protocol/`. Never read, grep,
+  edit or copy them unless the brief explicitly makes it your task AND the env has
+  `UHA_SECRET_PROTOCOL_READ=1`; the `PreToolUse` hook denies them otherwise. The plaintext stub
+  and `impl/build.gradle.kts` are scaffold. Implement the public driver adapter against the API
+  only; the sealed core is owner/main work, not yours.
+- The sealed core is clean-path only: never put CAK/white-box keys, signing keys, vendor `.so`
+  or extracted tokens in it or in the adapter.
+
 ## Layering inside `driver/<brand>/src/main/kotlin/com/unified/health/driver/<brand>/`
 1. `<Brand>Uuids.kt` — constants only.
 2. `codec/` — pure functions/classes: framing, CRC, TLV, COBS, crypto, record parsers. No coroutines, no Android. Fully unit-tested with byte vectors.

@@ -2,6 +2,7 @@ package com.unified.health.feature.devices
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.unified.health.core.ble.gatt.BluetoothUnavailableException
 import com.unified.health.core.domain.repository.PairingCodeBroker
 import com.unified.health.core.domain.repository.WearableDeviceRepository
 import com.unified.health.core.model.DiscoveredDevice
@@ -14,6 +15,7 @@ import com.unified.health.core.model.VendorIdentifierKeys
 import com.unified.health.core.model.WearableDevice
 import com.unified.health.core.model.WearableVendor
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -102,10 +104,19 @@ class DevicesViewModel @Inject constructor(
         if (scanJob?.isActive == true) return
         scanJob = viewModelScope.launch {
             scan.update { it.copy(isScanning = true, discovered = emptyList()) }
-            withTimeoutOrNull(SCAN_TIMEOUT_MS) {
-                repository.scan().collect { found -> scan.update { it.copy(discovered = found) } }
+            try {
+                withTimeoutOrNull(SCAN_TIMEOUT_MS) {
+                    repository.scan().collect { found -> scan.update { it.copy(discovered = found) } }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BluetoothUnavailableException) {
+                scan.update { it.copy(message = BLUETOOTH_OFF_MESSAGE) }
+            } catch (e: Exception) {
+                scan.update { it.copy(message = e.message ?: SCAN_FAILED_MESSAGE) }
+            } finally {
+                scan.update { it.copy(isScanning = false) }
             }
-            scan.update { it.copy(isScanning = false) }
         }
     }
 
@@ -177,8 +188,18 @@ class DevicesViewModel @Inject constructor(
         pendingQrRetry = { startFind(label, vendor, hintName, huaweiPin, select) }
         scan.update { it.copy(qrFind = QrFindUiState(label, QrFindStatus.SCANNING, huaweiPin, vendor, hintName)) }
         qrFindJob = viewModelScope.launch {
-            val match = withTimeoutOrNull(QR_FIND_TIMEOUT_MS) {
-                repository.scan().mapNotNull(select).firstOrNull()
+            val match = try {
+                withTimeoutOrNull(QR_FIND_TIMEOUT_MS) {
+                    repository.scan().mapNotNull(select).firstOrNull()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: BluetoothUnavailableException) {
+                scan.update { it.copy(message = BLUETOOTH_OFF_MESSAGE) }
+                null
+            } catch (e: Exception) {
+                scan.update { it.copy(message = e.message ?: SCAN_FAILED_MESSAGE) }
+                null
             }
             if (match != null) {
                 scan.update { it.copy(qrFind = it.qrFind?.copy(status = QrFindStatus.FOUND, matchedDevice = match)) }
@@ -272,6 +293,11 @@ class DevicesViewModel @Inject constructor(
     }
 
     private companion object {
+        /** Shown when a scan fails because Bluetooth is off, missing, or its permission was revoked. */
+        const val BLUETOOTH_OFF_MESSAGE = "Bluetooth is off. Turn it on and try again."
+
+        const val SCAN_FAILED_MESSAGE = "Could not scan for devices"
+
         const val SCAN_TIMEOUT_MS = 15_000L
 
         /** Matches the vendor apps' own address-filtered-scan timeout (`QR_PAIRING_ANALYSIS.md` §2.3, §6.2). */

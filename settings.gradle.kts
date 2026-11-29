@@ -45,6 +45,11 @@ include(":driver:coros")
 include(":driver:coros-proto")
 include(":driver:xiaomi")
 
+// Secret-protocol boundary: :api is the public plaintext contract, :impl holds the sealed bundle
+// (only a plaintext stub is checked in). See secret-protocol/README.md.
+include(":secret-protocol:api")
+include(":secret-protocol:impl")
+
 include(":feature:onboarding")
 include(":feature:home")
 include(":feature:activity")

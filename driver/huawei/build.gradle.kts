@@ -9,6 +9,7 @@ android {
 
 dependencies {
     implementation(projects.core.ble)
+    implementation(projects.secretProtocol.api)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(projects.core.testing)

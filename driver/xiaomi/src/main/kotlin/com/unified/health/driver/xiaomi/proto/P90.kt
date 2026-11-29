@@ -103,10 +103,11 @@ internal data class Sb0(val dynamicCode: Boolean, val userIdMd5: ByteArray) {
 /**
  * `ha0` -- `getBindInfo` response payload (protocol §7.1 [V]):
  * `{1: int32 verifyMode, 2: string sn, 3: string mac, 4: string model, 5: int32 oobMode,
- * 6: int32 reserved, 7: string did}`.
+ * 6: bytes deviceRandom, 7: string did}`.
  *
  * [verifyMode] `1` = PSK/cloud bind, `2` = local ECDH bind (the only no-cloud path, Gate 0 in the
- * doc §7.1/§12). [oobMode] `0`/`2`/`3` (`3` = button confirm on the watch).
+ * doc §7.1/§12). [oobMode] `0`/`2`/`3` (`3` = button confirm on the watch). [deviceRandom] is the
+ * watch's bind nonce, needed by the sealed PSK/cloud bind: never log it.
  */
 internal data class Ha0(
     val verifyMode: Int,
@@ -114,7 +115,7 @@ internal data class Ha0(
     val mac: String? = null,
     val model: String? = null,
     val oobMode: Int? = null,
-    val reserved: Int? = null,
+    val deviceRandom: ByteArray? = null,
     val did: String? = null,
 ) {
     companion object {
@@ -127,7 +128,7 @@ internal data class Ha0(
         private const val FIELD_MAC = 3
         private const val FIELD_MODEL = 4
         private const val FIELD_OOB_MODE = 5
-        private const val FIELD_RESERVED = 6
+        private const val FIELD_DEVICE_RANDOM = 6
         private const val FIELD_DID = 7
 
         /** @throws MalformedPayloadException if field 1 (verifyMode) is missing. */
@@ -138,7 +139,7 @@ internal data class Ha0(
             var mac: String? = null
             var model: String? = null
             var oobMode: Int? = null
-            var reserved: Int? = null
+            var deviceRandom: ByteArray? = null
             var did: String? = null
             while (reader.hasRemaining) {
                 val tag = reader.readTag()
@@ -148,7 +149,7 @@ internal data class Ha0(
                     FIELD_MAC -> reader.lengthDelimitedOrSkip(tag)?.let { mac = it.toString(Charsets.UTF_8) }
                     FIELD_MODEL -> reader.lengthDelimitedOrSkip(tag)?.let { model = it.toString(Charsets.UTF_8) }
                     FIELD_OOB_MODE -> reader.varintOrSkip(tag)?.let { oobMode = it.toInt() }
-                    FIELD_RESERVED -> reader.varintOrSkip(tag)?.let { reserved = it.toInt() }
+                    FIELD_DEVICE_RANDOM -> reader.lengthDelimitedOrSkip(tag)?.let { deviceRandom = it }
                     FIELD_DID -> reader.lengthDelimitedOrSkip(tag)?.let { did = it.toString(Charsets.UTF_8) }
                     else -> reader.skip(tag.wireType)
                 }
@@ -159,7 +160,7 @@ internal data class Ha0(
                 mac = mac,
                 model = model,
                 oobMode = oobMode,
-                reserved = reserved,
+                deviceRandom = deviceRandom,
                 did = did,
             )
         }

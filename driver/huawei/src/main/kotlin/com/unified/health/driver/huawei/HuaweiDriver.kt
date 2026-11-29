@@ -6,10 +6,13 @@ import com.unified.health.core.ble.driver.SessionContext
 import com.unified.health.core.ble.driver.WearableDriver
 import com.unified.health.core.ble.driver.WearableSession
 import com.unified.health.core.ble.gatt.GattClient
+import com.unified.health.core.ble.pairing.PairingCodeRequester
 import com.unified.health.core.ble.scan.Advertisement
+import com.unified.health.core.model.PairingCodeRequest
 import com.unified.health.core.model.WearableVendor
 import com.unified.health.driver.huawei.auth.HuaweiAuthenticator
 import com.unified.health.driver.huawei.transport.TransportTimeouts
+import com.unified.health.secret.api.SecretAuth
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import java.time.Clock
@@ -19,23 +22,31 @@ import javax.inject.Inject
  * Huawei / Honor watches and bands over the proprietary 0x5A protocol on GATT service FE86
  * (source: HUAWEI_DEVICE_PROTOCOL.md, reverse-engineered from Huawei Health 17.0.7.310).
  *
- * ## Status: direct BLE works only for watches that report `authenticVersion == 0`
+ * ## Status: experimental; direct BLE is not production support
  * After 0x0101 the watch's TLV 5 carries `authenticVersion u16 BE`. Version 0 selects the vendor's
  * "Device do not need authentic after check device available" branch ([V] `cke.java:60-65`):
  * [openSession] then skips authentication and runs the normal clear-text
- * `0107 → 0105 → 0102 → 0103 → …` handshake. Watches with a non-zero version demand one of the
- * Huawei app-auth mechanisms (§6, §9 Option B), none of which a third party can implement without
- * vendor material:
+ * `0107 → 0105 → 0102 → 0103 → …` handshake. This is vendor debug-branch parity, not production
+ * support: it is unverified on hardware, and the release Huawei Health app authenticates every
+ * watch, so real watches are not expected to take it. Watches with a non-zero version demand one
+ * of the Huawei app-auth mechanisms (§6, §9 Option B), none of which a third party can implement
+ * without vendor material:
  * - legacy HMAC (0x0113) and HiChainLite's Kn step use the CAK hidden in Huawei Health's
  *   white-box crypto, which this project deliberately does not extract or embed;
  * - HiChain / HiChain3 run the native OpenHarmony `deviceauth` PAKE, which is not reimplemented.
  *
- * For those watches [openSession] fails fast with a precise
- * [com.unified.health.core.ble.driver.UnsupportedDeviceException] ("Direct BLE is not available
- * for this watch because it requires Huawei's app-level authentication …") unless a
- * [HuaweiAuthenticator] for that mode is bound in `HuaweiDriverModule`. None is shipped, and no
- * CAK/HiChain code exists. The supported path for such watches is Huawei Health → Health Connect
- * (§7.6, §9 Option A).
+ * For those watches [openSession] fails fast with a mechanism-specific
+ * [com.unified.health.core.ble.driver.UnsupportedDeviceException] (CAK/white-box for legacy HMAC,
+ * EMUI `deviceauth` for HiChain, bundled `hichain` library for HiChain3) pointing the user at
+ * Huawei Health + Health Connect — unless a [SecretAuth] from `:secret-protocol:api` advertises
+ * the matching capability (tried first) or a [HuaweiAuthenticator] for that mode is bound in
+ * `HuaweiDriverModule` (debug/test only). The plaintext stub advertises no capability, so until
+ * the sealed implementation is present the behaviour is exactly the fail-fast path. The supported
+ * path for such watches is Huawei Health → Health Connect (§7.6, §9 Option A).
+ *
+ * Every connection logs one greppable INFO line, `HuaweiAuthDiag authVersion=… authType=…
+ * bondStatus=… encryption=… mode=… path=…` (+ `impl=` when sealed auth was selected), after
+ * 0x0101 and before auth runs; see `HuaweiAuthDiagnostics`.
  *
  * ## What is implemented and unit-tested
  * - Recognition by advertised name prefix and the FE86 service UUID; no fixed pre-bond (the
@@ -47,6 +58,9 @@ import javax.inject.Inject
  * - Request/response matching by service+command, 10 s timeout, 3 attempts (§4.5).
  * - 0x0101 link negotiation (frame sizes, interval, auth version, randA, auth type TLV 7, TLV 17
  *   diagnostic) (§5.2), including the vendor's `authenticVersion == 0` no-auth branch.
+ * - One greppable `HuaweiAuthDiag …` INFO line per connection (auth version/type, bond status,
+ *   encryption method, implied auth mode, selected path) and per-mode unsupported-auth messages
+ *   naming the missing vendor material and directing the user to Huawei Health + Health Connect.
  * - Pluggable authentication: a Hilt set of [HuaweiAuthenticator], selected per auth type (§6),
  *   used only when the watch reports a non-zero auth version.
  * - The app's handshake steps 4-8 (§5.1, layouts §11, [DeviceConfigurator]):
@@ -81,11 +95,21 @@ class HuaweiDriver internal constructor(
     private val dispatcher: CoroutineDispatcher,
     private val clock: Clock,
     private val timeouts: TransportTimeouts,
+    /**
+     * Sealed vendor-auth implementations from `:secret-protocol:api`. Tried before the internal
+     * [authenticators]; the plaintext stub advertises no capability, so it is never selected and
+     * behaviour stays on the internal path.
+     */
+    private val sealedAuths: Set<SecretAuth> = emptySet(),
+    private val pairingCodes: PairingCodeRequester = NO_PAIRING_CODES,
 ) : WearableDriver {
 
     @Inject
-    internal constructor(authenticators: Set<@JvmSuppressWildcards HuaweiAuthenticator>) :
-        this(authenticators, Dispatchers.Default, Clock.systemDefaultZone(), TransportTimeouts())
+    internal constructor(
+        authenticators: Set<@JvmSuppressWildcards HuaweiAuthenticator>,
+        sealedAuths: Set<@JvmSuppressWildcards SecretAuth>,
+        pairingCodes: PairingCodeRequester,
+    ) : this(authenticators, Dispatchers.Default, Clock.systemDefaultZone(), TransportTimeouts(), sealedAuths, pairingCodes)
 
     override val vendor = WearableVendor.HUAWEI
 
@@ -114,7 +138,7 @@ class HuaweiDriver internal constructor(
     }
 
     override suspend fun openSession(gatt: GattClient, context: SessionContext): WearableSession =
-        HuaweiSession.open(gatt, context, authenticators, dispatcher, clock, timeouts)
+        HuaweiSession.open(gatt, context, authenticators, sealedAuths, pairingCodes, dispatcher, clock, timeouts)
 
     private companion object {
         /**
@@ -124,5 +148,10 @@ class HuaweiDriver internal constructor(
          * The app matches names because it scans with an empty filter (§2.1).
          */
         val NAME_PREFIXES = arrayOf("HUAWEI WATCH", "HUAWEI Band", "HONOR Band", "HONOR Watch")
+
+        /** Test-only default: nobody can answer a pairing-code prompt, so the flow stays unattended. */
+        val NO_PAIRING_CODES = object : PairingCodeRequester {
+            override suspend fun requestCode(request: PairingCodeRequest): String? = null
+        }
     }
 }

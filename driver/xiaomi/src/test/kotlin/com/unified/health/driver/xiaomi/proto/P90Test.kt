@@ -3,6 +3,7 @@ package com.unified.health.driver.xiaomi.proto
 import com.unified.health.core.ble.protocol.MalformedPayloadException
 import com.unified.health.core.ble.protocol.hexToBytes
 import com.unified.health.core.ble.protocol.toHex
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -47,13 +48,14 @@ class P90Test {
 
     @Test
     fun `Ha0 decodes every documented field`() {
+        val deviceRandom = ByteArray(16) { it.toByte() }
         val bytes = ProtoWriter()
             .int32Field(1, Ha0.VERIFY_MODE_LOCAL_ECDH)
             .stringField(2, "SN12345")
             .stringField(3, "AA:BB:CC:DD:EE:FF")
             .stringField(4, "M2457B1")
             .int32Field(5, Ha0.OOB_MODE_BUTTON_CONFIRM)
-            .int32Field(6, 0)
+            .bytesField(6, deviceRandom)
             .stringField(7, "DID999")
             .toByteArray()
         val ha0 = Ha0.decode(bytes)
@@ -62,8 +64,26 @@ class P90Test {
         assertEquals("AA:BB:CC:DD:EE:FF", ha0.mac)
         assertEquals("M2457B1", ha0.model)
         assertEquals(Ha0.OOB_MODE_BUTTON_CONFIRM, ha0.oobMode)
-        assertEquals(0, ha0.reserved)
+        assertArrayEquals(deviceRandom, ha0.deviceRandom)
         assertEquals("DID999", ha0.did)
+    }
+
+    @Test
+    fun `Ha0 decodes the PSK cloud-bind vector including the device random`() {
+        // XIAOMI_TEST_VECTORS.json ha0 for the PSK/cloud bind probe (protocol §7.1 [V]):
+        // verifyMode=1, sn=SN123456, mac=74:FB:17:05:30:DC, model=M2457B1, oobMode=3,
+        // field 6 = bytes 00..0f (deviceRandom), did=DID123456.
+        val ha0 = Ha0.decode(
+            ("08011208534e3132333435361a1137343a46423a31373a30353a33303a444322074d323435374231" +
+                "28033210000102030405060708090a0b0c0d0e0f3a09444944313233343536").hexToBytes(),
+        )
+        assertEquals(Ha0.VERIFY_MODE_PSK_CLOUD, ha0.verifyMode)
+        assertEquals("SN123456", ha0.serialNumber)
+        assertEquals("74:FB:17:05:30:DC", ha0.mac)
+        assertEquals("M2457B1", ha0.model)
+        assertEquals(Ha0.OOB_MODE_BUTTON_CONFIRM, ha0.oobMode)
+        assertArrayEquals(ByteArray(16) { it.toByte() }, ha0.deviceRandom)
+        assertEquals("DID123456", ha0.did)
     }
 
     @Test
@@ -75,7 +95,18 @@ class P90Test {
         assertNull(ha0.mac)
         assertNull(ha0.model)
         assertNull(ha0.oobMode)
+        assertNull(ha0.deviceRandom)
         assertNull(ha0.did)
+    }
+
+    @Test
+    fun `Ha0 skips field 6 when it is not length-delimited`() {
+        val bytes = ProtoWriter()
+            .int32Field(1, Ha0.VERIFY_MODE_LOCAL_ECDH)
+            .int32Field(6, 7) // wrong wire type: a varint, not the documented bytes
+            .toByteArray()
+        val ha0 = Ha0.decode(bytes)
+        assertNull(ha0.deviceRandom)
     }
 
     @Test
