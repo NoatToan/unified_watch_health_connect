@@ -323,6 +323,16 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   inject được qua `CorosSessionConfig`). 280 test module; `CorosWatchE2ETest` 11/11 với đồng hồ ảo (D-1217).
   Lý do: lát dọc sync của D-112, mọi byte theo spec/DeepSeek; release chỉ bật sau khi người dùng xác nhận trên đồng hồ thật.
 
+- **D-118** · 2026-11-29 · APK release để test COROS trên đồng hồ thật — **Chốt**
+  Bản release (R8 minify + shrink resources) nặng 6,9 MB so với 39,5 MB bản debug (DEX 3,0 MB thay vì 29,4 MB);
+  `docs/` không hề nằm trong APK (không có `assets`, không cấu hình Gradle nào trỏ tới `docs/`). Để verify D-112 bằng
+  bản nhẹ, thêm thuộc tính Gradle `-Pcoros.historySync=true` → `BuildConfig.HISTORY_SYNC_FORCED` trong `driver/coros`;
+  `CorosHoldBackFlag.HISTORY_SYNC_ENABLED = BuildConfig.DEBUG || HISTORY_SYNC_FORCED`. Mặc định không đổi: bản release
+  production không truyền thuộc tính nên sync lịch sử COROS vẫn tắt. APK test ký bằng debug keystore chuẩn của Android
+  (chỉ để sideload, không phát hành); khi phát hành cần keystore release riêng và `signingConfig` cho `release`.
+  Smoke test trên emulator: onboarding → quyền → Home → Devices → quét BLE, không crash.
+  Lý do: cho phép kiểm tra trên đồng hồ thật bằng bản tối ưu mà không đổi hành vi bản phát hành.
+
 ## E2E / UI
 
 - **D-201** · 2026-11-06 · Mock provider / build — **Chốt**
