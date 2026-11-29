@@ -11,6 +11,18 @@ android {
     buildFeatures {
         buildConfig = true
     }
+
+    defaultConfig {
+        // D-112 escape hatch: `-Pcoros.historySync=true` forces BuildConfig.HISTORY_SYNC_FORCED to
+        // true for a test/verification build only (e.g. a release APK sideloaded onto a real COROS
+        // watch), see CorosHoldBackFlag. Read via providers.gradleProperty (not
+        // project.findProperty) so the property is tracked as a build-configuration input and the
+        // build stays configuration-cache safe. No property -> "false", i.e. no default change.
+        val historySyncForced = providers.gradleProperty("coros.historySync")
+            .map { it == "true" }
+            .getOrElse(false)
+        buildConfigField("boolean", "HISTORY_SYNC_FORCED", historySyncForced.toString())
+    }
 }
 
 dependencies {
