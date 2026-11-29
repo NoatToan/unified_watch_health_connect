@@ -765,6 +765,12 @@ Other agents do not see or need to know any of the sealed steps above. They code
 - **Gate B**: `authType 1/3` profile B after A.
 - Gate 0/A/B need the sealed bundle built with the owner key; the public adapter alone keeps
   the honest "unsupported" path.
+- **Gate A result (Huawei Watch GT 5, 2026-11-29):** `0x0133` mode 4 and first pair succeeded
+  (watch id length 64), but `0x012C` has **no plaintext PIN** and the watch shows **no PIN**;
+  the encrypted reply is dropped and the PIN is only in the CAK-encrypted reply. The HiChain3
+  clean-room is **blocked for the GT 5**; do not use the CAK. Use Huawei Health + Health
+  Connect. See `HICHAIN3_CLEANROOM_PLAN.md` §7. A user-read PIN from Huawei Health's own
+  pairing screen is an unverified experiment, not a clean path.
 
 ### Why the driver is still unsupported today
 

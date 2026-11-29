@@ -276,6 +276,25 @@ The existing `StubSecretAuth` stays; the sealed `HuaweiHiChain3Auth` has priorit
 8. **No vendor secret**: any step that needs the CAK/`.so`/vendor signature is out of scope;
    stop and report.
 
+### Gate A result — Huawei Watch GT 5 (2026-11-29)
+
+Real GT 5, MAC `24:5F:9F:64:2E:A1`:
+
+- `0x0101`: `authVersion=0x0001`, `authType=4`, `bondStatus=0`, `encryption=0`.
+- `0x0133` mode 4: accepted, first pair, watch id length 64; the sealed driver logged
+  `HuaweiAuthDiag ... mode=HICHAIN3 path=sealed impl=hichain3-cleanroom-1` and
+  `HiChain3 negotiated: firstPair=true`.
+- `0x012C`: the reply has **no plaintext PIN TLV 1** (`No plaintext PIN in the GetDevicePinCode
+  reply`); the watch shows **no PIN**; the later encrypted payload is dropped by the pre-auth
+  transport. The PIN is only in the CAK-encrypted `0x012C` reply.
+- **Verdict: HiChain3 clean-room is blocked for the GT 5.** The CAK will not be used; stop this
+  model and use Huawei Health + Health Connect. A user-read PIN from Huawei Health's own
+  pairing screen is an unverified experiment (the watch would be in Huawei Health's group; the
+  user's app uses a different group), not a clean-path claim.
+
+This is a Gate A result, not a code failure: the driver/0x0133/0x012C framing is correct; the
+watch simply does not expose the PIN to a non-vendor client.
+
 ---
 
 ## 8. Non-mechanism work to delegate to Sonnet
