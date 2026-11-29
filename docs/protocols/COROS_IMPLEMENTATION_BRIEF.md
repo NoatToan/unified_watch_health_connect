@@ -76,10 +76,10 @@ on per slice after a byte-for-byte check against a real watch or HCI capture.
 
 ## Status (2026-11-29)
 All v1 tracks are implemented on branch `coros-ble-sync` (not merged to main):
-- 900c57958 production honesty fix; 3fe2ac855 `:driver:coros-proto` (Wire 7.2.2, D-114); 44e455416 daily decoder (D-115);
-  90e341358 V2 transport, bind, time sync, device profile, live HR (D-116); ad5d5c966 sync engine + sport/daily decoding
-  + hold-back flag; 47843bb23 sport data index = cmd 186 entry tag + full cmd 125 acks; 52ba0be50 sport record entries
-  (D-117); adc5679b3 COROS virtual watch + `CorosWatchE2ETest` (D-1217); docs commits 0d9a309c8, 230dc1b61, 36faae0f6.
+- 77a3afd7b production honesty fix; faaac5892 `:driver:coros-proto` (Wire 7.2.2, D-114); 1bee0a040 daily decoder (D-115);
+  c01403327 V2 transport, bind, time sync, device profile, live HR (D-116); 23eb4d34e sync engine + sport/daily decoding
+  + hold-back flag; bbde9ce3a sport data index = cmd 186 entry tag + full cmd 125 acks; d1121a86c sport record entries
+  (D-117); a420ef055 COROS virtual watch + `CorosWatchE2ETest` (D-1224); docs commits 40406c0ba, 4a333c1ec, a77c345d4.
 - Tests: `:driver:coros` 280 unit tests, `:driver:coros-proto` 29, lint clean; `CorosWatchE2ETest` 11/11 on the
   telemax_e2e emulator against the virtual watch (decoded workout "Running, 32 min, 5.20 km, 410 kcal, 142 bpm").
 - Hold-back flag (D-112): `HISTORY_SYNC` and history sync are on in debug builds only. The debug APK is the build to
@@ -104,7 +104,7 @@ All v1 tracks are implemented on branch `coros-ble-sync` (not merged to main):
 
 ## Known gaps and follow-ups
 - Five older E2E tests (Garmin, Zepp, Standard, UserJourney, DemoData) fail on stale tags (`summary_card_*`,
-  `feed_list`, `nav_HEALTH`; Home now uses `card_<METRIC>` in `summary_list`) — pre-existing, not caused by COROS (D-1217).
+  `feed_list`, `nav_HEALTH`; Home now uses `card_<METRIC>` in `summary_list`) — pre-existing, not caused by COROS (D-1224).
 - Not implemented: legacy 16-byte BE bond_id for old PACE firmware; V0/V1/V3 transports; auth 0xC4 (D-004);
   multisport files (118/135, skipped with a warning); voice/sysinfo/syslog files; respiratory rate (no HealthRecord
   type); meaning of cmd 8 byte 0; legacy v0 daily header; `check_block_is_repeat`; a ForceOverrideMark producer;

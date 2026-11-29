@@ -12,7 +12,7 @@ instead of five vendor apps that each keep your data in their own silo.
 ![Android](https://img.shields.io/badge/Android-API%2026%E2%80%9337-3DDC84?logo=android&logoColor=white)
 ![Hilt](https://img.shields.io/badge/DI-Hilt-orange)
 ![Room](https://img.shields.io/badge/Storage-Room%20%2B%20DataStore-blue)
-![Tests](https://img.shields.io/badge/unit%20tests-355-brightgreen)
+![Tests](https://img.shields.io/badge/unit%20tests-1392-brightgreen)
 ![E2E](https://img.shields.io/badge/E2E-98%2F98%20steps%20passing-brightgreen)
 
 <br>
@@ -49,7 +49,7 @@ Own a Garmin for running and an Amazfit for sleep? That's two apps, two accounts
 - **🔌 Pluggable multi-brand drivers.** Each brand is an isolated `:driver:<brand>` Gradle module behind one `WearableDriver` contract. The scanner scores every advertisement against every driver and the best match wins — adding a brand never touches the UI.
 - **📊 Apple-Health-grade UI on Material 3.** Summary with pinned metrics and activity rings, Browse by category, and metric detail with **D / W / M / 6M / Y** ranges, heart-rate range charts, a sleep-stage hypnogram and "Show all data" with source attribution.
 - **🏃 Workouts & weekly load.** Workout list and detail (pace, avg/max HR, heart-rate curve) plus an unbranded weekly activity-load trend against your 4-week baseline.
-- **🧪 Protocol simulators for every brand.** Debug builds ship virtual Garmin, Huawei, Zepp and SIG watches that speak the *real* wire protocol over an in-memory GATT — so the real driver → session → database pipeline is tested end to end without hardware.
+- **🧪 Protocol simulators for every brand.** Debug builds ship virtual Garmin, Huawei, Zepp, COROS and SIG watches that speak the *real* wire protocol over an in-memory GATT — so the real driver → session → database pipeline is tested end to end without hardware.
 - **📸 Screenshot-driven E2E.** 9 instrumented journeys, 19 flows, **98/98 steps passing**, each step captured and compiled into an ordered visual report.
 - **🔒 Privacy by design.** Data stays on the device in Room; mock/demo code is `debugImplementation` only and physically absent from release builds; no vendor secrets are extracted or embedded.
 
@@ -97,7 +97,7 @@ Captured straight off the connected device with `adb shell screencap`/`screenrec
 | **Garmin** | GFDI over Multi-Link / dedicated service, COBS + CRC16 | Live HR, time sync, battery, FIT history: steps, HR, resting HR, HRV, stress, SpO2, sleep stages, workouts | ✅ Implemented, simulator-verified |
 | **Zepp / Amazfit** | Huami auth (user-supplied key, module 0x80), GDSP | Steps, HR, SpO2 v2, stress, resting HR, time sync | ✅ Implemented, simulator-verified |
 | **Huawei** | 0x5A link layer, TLV, AES-CBC | Device version, capabilities, time zone, watch-initiated events | 🟡 Transport done; pairing needs Huawei's own keys → data via Health Connect |
-| **COROS** | Protobuf master/slave over a custom UART-style service | Recognition, bonding, battery, device info | 🟡 History sync awaits a real-device Bluetooth capture |
+| **COROS** | V2 command + data channels (custom UART-style services), `CONNECT_BOND`, block file sync with JAMCRC32/CRC16 | Live HR, time sync, battery, device info; history: workouts (summary, laps, GPS, HR), steps, HR, resting HR, HRV, SpO2, stress, sleep stages | 🟡 Implemented from the recovered vendor protocol, simulator-verified; history sync is debug-only until a real watch confirms it (unbind the watch from the COROS app first) |
 
 Every byte layout is documented with its evidence and a confidence tag (verified / inferred / public spec) in [`docs/protocols/`](docs/protocols/).
 
@@ -120,7 +120,7 @@ Every byte layout is documented with its evidence and a confidence tag (verified
 - **Features never see transport or storage**: `feature:*` depends only on `core:model`, `core:domain`, `core:designsystem`; `:app` wires everything with Hilt.
 - **Driver layering**: `Uuids` → pure `codec/` (framing, CRC, TLV, parsers — no Android, fully unit-tested with byte vectors) → `transport/` (chunking, reassembly, ACKs) → `Session` (handshake, sync) → `Driver` (recognition, link requirements).
 - **Coroutines everywhere** with explicit timeouts, cancellation-safe session scopes and an injected clock/dispatcher for deterministic tests.
-- **18 Gradle modules**, convention plugins in `build-logic/`, versions in `gradle/libs.versions.toml`.
+- **23 Gradle modules**, convention plugins in `build-logic/`, versions in `gradle/libs.versions.toml`.
 
 <details>
 <summary><b>Module map</b></summary>
@@ -138,7 +138,8 @@ unified_health_app/
 │   ├── testing/          # FakeGattClient, RecordingSink
 │   └── demo/             # debug-only: mock watch, brand simulators, 90-day seeder
 ├── driver/
-│   ├── standard/  garmin/  huawei/  zepp/  coros/
+│   ├── standard/  garmin/  huawei/  zepp/  xiaomi/  coros/
+│   └── coros-proto/      # Wire-generated COROS protobuf messages (JVM)
 └── feature/
     ├── onboarding/  home/ (Summary · Browse · Detail)  activity/  devices/  profile/
 ```
@@ -150,7 +151,7 @@ unified_health_app/
 
 | | |
 |---|---|
-| Unit tests | **355** JVM tests — codecs with byte vectors, sessions against scripted fake watches, aggregation and ViewModels |
+| Unit tests | **1,392** JVM tests — codecs with byte vectors, sessions against scripted fake watches, aggregation and ViewModels |
 | Instrumented E2E | **9** journeys · **19** flows · **98/98** steps, screenshot per step → [visual report](docs/e2e-report/README.md) |
 | Release hygiene | no mock code in release, lint clean, explicit capability declaration (the UI never promises data a driver can't deliver) |
 | Decision log | 90+ recorded engineering decisions with rationale → [`docs/DECISIONS.md`](docs/DECISIONS.md) |
@@ -177,17 +178,28 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties
 ./gradlew testDebugUnitTest       # unit tests
 ./gradlew installDebug            # install on a connected device/emulator
 
+./gradlew assembleRelease         # R8-minified (~7 MB), unsigned: app/build/outputs/apk/release/
+./gradlew assembleRelease -Pcoros.historySync=true   # test build only: COROS history sync forced on
+
 scripts/e2e.sh [serial]           # build → fresh install → run E2E → build/e2e-report/index.html
 ```
 
-Debug installs as `com.unified.health.debug`. Virtual/demo watches are off by default; turn them on at runtime in Profile › Developer › Demo mode (debug builds only), then "Fill demo data" to seed ~90 days for every chart. To refresh the published report, copy `build/e2e-report/` to `docs/e2e-report/`.
+There is no release `signingConfig` yet. To sideload a release build for testing, sign it with the local debug key:
+
+```bash
+$HOME/Library/Android/sdk/build-tools/37.0.0/apksigner sign --ks ~/.android/debug.keystore \
+  --ks-pass pass:android --out app-release-test.apk app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+Debug installs as `com.unified.health.debug`, release as `com.unified.health`; keep only one installed while testing a watch so the two apps don't compete for the connection. Virtual/demo watches are off by default; turn them on at runtime in Profile › Developer › Demo mode (debug builds only), then "Fill demo data" to seed ~90 days for every chart. To refresh the published report, copy `build/e2e-report/` to `docs/e2e-report/`.
 
 ---
 
 ## 🗺️ Roadmap
 
-- Capture real-device Bluetooth logs to finish COROS history sync and Huawei service-7 parsing
-- Two-way Health Connect (import Huawei/COROS data today, export everything)
+- Verify COROS history sync on a real (unbound) watch, then enable it in release builds
+- Capture real-device Bluetooth logs to finish Huawei service-7 parsing
+- Two-way Health Connect (import Huawei data today, export everything)
 - Concurrent connections to several watches at once
 - Swipe through past periods, tap-to-inspect chart values, data-source priority
 - Localization (Vietnamese first) and a published privacy policy for Play release

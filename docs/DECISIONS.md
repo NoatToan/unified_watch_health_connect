@@ -320,7 +320,7 @@ Format: `D-<số>` · ngày · phạm vi · quyết định · lý do. Trạng t
   block 191 qua `FieldValue` mô hình không-oneof để chịu lỗi) và daily (D-115); lưu `RawPayload` (`coros.sport`,
   `coros.daily`) để reprocess. Trong lúc viết test đã sửa 3 lỗi: mất định danh file ở probe cuối file, CRC32 đọc nhầm
   header vòng trước, nhánh `block_exsit` là code chết. `HISTORY_SYNC` chỉ bật khi cờ hold-back bật (`BuildConfig.DEBUG`,
-  inject được qua `CorosSessionConfig`). 280 test module; `CorosWatchE2ETest` 11/11 với đồng hồ ảo (D-1217).
+  inject được qua `CorosSessionConfig`). 280 test module; `CorosWatchE2ETest` 11/11 với đồng hồ ảo (D-1224).
   Lý do: lát dọc sync của D-112, mọi byte theo spec/DeepSeek; release chỉ bật sau khi người dùng xác nhận trên đồng hồ thật.
 
 - **D-118** · 2026-11-29 · APK release để test COROS trên đồng hồ thật — **Chốt**
