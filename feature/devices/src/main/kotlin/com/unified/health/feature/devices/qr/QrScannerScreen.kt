@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraControl
@@ -19,17 +20,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FlashOff
 import androidx.compose.material.icons.outlined.FlashOn
 import androidx.compose.material3.ElevatedButton
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -49,13 +55,16 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.unified.health.core.designsystem.permission.RuntimePermissions
+import com.unified.health.core.designsystem.theme.Gaps
 import com.unified.health.core.designsystem.theme.Spacing
 import com.unified.health.feature.devices.R
 import com.unified.health.feature.devices.openAppSettings
+import java.net.URI
 import java.util.concurrent.Executors
 import com.unified.health.core.designsystem.R as DesignSystemR
 
@@ -77,10 +86,17 @@ internal fun QrScannerScreen(onResult: (String) -> Unit, onCancel: () -> Unit) {
         hasRequestedOnce = true
     }
 
-    Box(Modifier.fillMaxSize().testTag("qr_scanner")) {
+    // Opaque root: this composable is hosted in a full-screen Dialog whose window is transparent,
+    // so without a surface the scanner (and the permission rationale) drew straight over the
+    // Devices screen. The camera preview fills it when permission is granted.
+    Surface(
+        modifier = Modifier.fillMaxSize().testTag("qr_scanner"),
+        color = MaterialTheme.colorScheme.background,
+    ) {
         if (hasPermission) {
             QrCameraPreview(
                 onResult = { raw ->
+                    logQrPayloadShape(raw)
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onResult(raw)
                 },
@@ -99,6 +115,31 @@ internal fun QrScannerScreen(onResult: (String) -> Unit, onCancel: () -> Unit) {
             )
         }
     }
+}
+
+private const val QR_LOG_TAG = "QrScanner"
+private val QR_LOG_KEY = Regex("[A-Za-z][A-Za-z0-9_.-]{0,31}")
+
+/**
+ * Debug-build diagnostic for a scanned vendor QR (e.g. a new Huawei watch model): logs only the URI
+ * host and the query parameter *keys*, never a value — the Huawei cloud token in `r` is a query
+ * value and must not reach logcat. Enable with `adb shell setprop log.tag.QrScanner DEBUG`.
+ */
+private fun logQrPayloadShape(raw: String) {
+    if (!Log.isLoggable(QR_LOG_TAG, Log.DEBUG)) return
+    val trimmed = raw.trim()
+    val host = runCatching { URI(trimmed) }.getOrNull()?.host.orEmpty()
+    val query = when {
+        '?' in trimmed -> trimmed.substringAfter('?')
+        "://" in trimmed -> ""
+        else -> trimmed
+    }
+    val keys = query.substringBefore('#')
+        .split('&')
+        .filter { '=' in it }
+        .map { it.substringBefore('=').trim() }
+        .filter { QR_LOG_KEY.matches(it) }
+    Log.d(QR_LOG_TAG, "Scanned QR: host=\"$host\" keys=$keys")
 }
 
 @Composable
@@ -200,22 +241,59 @@ private fun QrPermissionRationale(
     onOpenSettings: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier.fillMaxSize().padding(Spacing.lg),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // An opaque themed surface is what the rationale was missing: it lives inside a full-screen
+    // scanner dialog whose window is transparent until the camera preview composes, so the plain
+    // Column used to render straight over the Devices screen (unreadable in both themes). The
+    // camera preview is only composed once permission is granted, so this blocks that slot until
+    // the user answers.
+    Surface(
+        modifier = Modifier.fillMaxSize().testTag("qr_permission_dialog"),
+        color = MaterialTheme.colorScheme.surface,
     ) {
-        Text(stringResource(R.string.camera_permission_title), style = MaterialTheme.typography.titleMedium)
-        Text(
-            stringResource(R.string.camera_permission_message),
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.padding(top = Spacing.sm, bottom = Spacing.lg),
-        )
-        if (permanentlyDenied) {
-            ElevatedButton(onClick = onOpenSettings) { Text(stringResource(R.string.open_settings)) }
-        } else {
-            ElevatedButton(onClick = onRequest) { Text(stringResource(R.string.camera_permission_grant)) }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(Gaps.screenHorizontal),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            ElevatedCard(Modifier.widthIn(max = 480.dp).fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(Gaps.cardPadding),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(Gaps.sectionGap),
+                ) {
+                    Text(
+                        stringResource(R.string.camera_permission_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("qr_permission_title"),
+                    )
+                    Text(
+                        stringResource(R.string.camera_permission_message),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    if (permanentlyDenied) {
+                        ElevatedButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.fillMaxWidth().testTag("qr_permission_settings"),
+                        ) { Text(stringResource(R.string.open_settings)) }
+                    } else {
+                        ElevatedButton(
+                            onClick = onRequest,
+                            modifier = Modifier.fillMaxWidth().testTag("qr_permission_allow"),
+                        ) { Text(stringResource(R.string.camera_permission_grant)) }
+                    }
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("qr_permission_cancel"),
+                    ) { Text(stringResource(DesignSystemR.string.action_cancel)) }
+                }
+            }
         }
-        ElevatedButton(onClick = onCancel, modifier = Modifier.padding(top = Spacing.sm)) { Text(stringResource(DesignSystemR.string.action_cancel)) }
     }
 }

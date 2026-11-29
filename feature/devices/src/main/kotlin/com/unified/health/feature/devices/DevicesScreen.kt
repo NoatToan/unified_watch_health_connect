@@ -507,8 +507,21 @@ private fun PairedDeviceCard(
                     val requirement = device.missingCredentials.first()
                     Button(onClick = { editing = requirement }) { Text(stringResource(R.string.enter_credential_button, requirement.label)) }
                 } else {
+                    // A connect attempt that hangs in the vendor handshake must not trap the card
+                    // in "Connecting…": offer an explicit Cancel that tears the attempt down.
                     Button(onClick = onConnect, enabled = !busy, modifier = Modifier.testTag("connect_${device.macAddress}")) {
-                        Text(if (busy) stringResource(R.string.connect_button_busy) else stringResource(DesignSystemR.string.action_connect))
+                        Text(
+                            when {
+                                busy -> stringResource(R.string.connect_button_busy)
+                                device.connectionState is ConnectionState.Error -> stringResource(DesignSystemR.string.action_try_again)
+                                else -> stringResource(DesignSystemR.string.action_connect)
+                            },
+                        )
+                    }
+                    if (busy) {
+                        OutlinedButton(onClick = onDisconnect, modifier = Modifier.testTag("cancel_connect_${device.macAddress}")) {
+                            Text(stringResource(DesignSystemR.string.action_cancel))
+                        }
                     }
                 }
             }

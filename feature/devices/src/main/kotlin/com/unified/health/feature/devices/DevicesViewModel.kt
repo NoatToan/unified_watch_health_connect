@@ -223,9 +223,7 @@ class DevicesViewModel @Inject constructor(
      *  timeout and fall back to the device list rather than guessing. */
     private fun selectMatch(discovered: List<DiscoveredDevice>, hint: QrPairingHint): DiscoveredDevice? = when (hint) {
         is QrPairingHint.Zepp -> discovered.firstOrNull { it.macAddress.equals(hint.mac, ignoreCase = true) }
-        is QrPairingHint.Huawei -> discovered.firstOrNull {
-            it.name.equals(hint.btName, ignoreCase = true) || it.name.startsWith(hint.btName, ignoreCase = true)
-        }
+        is QrPairingHint.Huawei -> huaweiMatch(discovered, hint.btName)
         is QrPairingHint.Garmin -> {
             val candidates = discovered.filter { it.vendor == WearableVendor.GARMIN }
             val byProductNumber = hint.productNumber?.let { productNumber ->
@@ -233,6 +231,50 @@ class DevicesViewModel @Inject constructor(
             }
             byProductNumber ?: candidates.singleOrNull()
         }
+    }
+
+    /**
+     * Huawei QR links can carry a colour/variant suffix that the advertisement omits — or the other
+     * way round (QR `HUAWEI WATCH GT 5 Pro-EA1` vs advertised `HUAWEI WATCH GT 5 Pro`). Picks the
+     * best-tier candidate instead of a plain either-direction `startsWith`, which used to let a
+     * blank or short advertised name (e.g. `""` or `"HUAWEI"`) match *any* QR name — every string
+     * trivially "starts with" `""`, and `qrName.startsWith("HUAWEI")` is true for most real names.
+     *
+     * Tiers (best wins):
+     *  1. Exact name match (case-insensitive, trimmed).
+     *  2. Advertised name starts with the QR name — the original pre-change behaviour: the QR has
+     *     no suffix and the advertisement has one.
+     *  3. Advertised name equals the QR base name — the QR has a trailing `-XXX` variant suffix
+     *     the advertisement omits.
+     * A blank advertised name never matches at any tier. When more than one candidate reaches the
+     * best tier, prefer the one whose MAC (hex digits only) ends with the QR's own `-XXX` suffix,
+     * case-insensitively — a tie-breaker only, never a requirement. Still ambiguous after that:
+     * return null, so the caller times out and falls back to "choose from the list" instead of
+     * guessing (see [selectMatch]'s KDoc).
+     */
+    private fun huaweiMatch(discovered: List<DiscoveredDevice>, qrName: String): DiscoveredDevice? {
+        val trimmedQrName = qrName.trim()
+        if (trimmedQrName.isEmpty()) return null
+        val qrBase = trimmedQrName.substringBeforeLast('-')
+
+        fun tierOf(advertised: String): Int? {
+            if (advertised.isBlank()) return null
+            val trimmedAdvertised = advertised.trim()
+            return when {
+                trimmedAdvertised.equals(trimmedQrName, ignoreCase = true) -> 1
+                trimmedAdvertised.startsWith(trimmedQrName, ignoreCase = true) -> 2
+                trimmedAdvertised.equals(qrBase, ignoreCase = true) -> 3
+                else -> null
+            }
+        }
+
+        val ranked = discovered.mapNotNull { candidate -> tierOf(candidate.name)?.let { tier -> candidate to tier } }
+        val bestTier = ranked.minOfOrNull { it.second } ?: return null
+        val atBestTier = ranked.filter { it.second == bestTier }.map { it.first }
+        atBestTier.singleOrNull()?.let { return it }
+
+        val suffix = trimmedQrName.substringAfterLast('-', "").takeIf { it.isNotEmpty() } ?: return null
+        return atBestTier.singleOrNull { it.macAddress.filter(Char::isLetterOrDigit).endsWith(suffix, ignoreCase = true) }
     }
 
     private fun labelFor(hint: QrPairingHint): String = when (hint) {
@@ -286,7 +328,15 @@ class DevicesViewModel @Inject constructor(
 
     private fun launchWithMessage(success: String?, block: suspend () -> Result<Unit>) {
         viewModelScope.launch {
-            val result = block()
+            // A driver/auth failure must reach the user as a message, never crash the screen or
+            // leave the card silently in its previous (e.g. Connecting) state.
+            val result = try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
             val message = result.fold(onSuccess = { success }, onFailure = { it.message ?: "Operation failed" })
             if (message != null) scan.update { it.copy(message = message) }
         }

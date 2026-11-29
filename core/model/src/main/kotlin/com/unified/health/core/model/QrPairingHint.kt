@@ -22,11 +22,18 @@ sealed interface QrPairingHint {
 
     /**
      * Huawei / Honor. The watch prints a bare `t=<type>&n=<btName>&r=<PIN>` string (aliases
-     * `bt_name=`, `PIN=`). There is no MAC: the target is found by advertised-name match. [pin]
-     * is the 6-digit code shown on the watch; its role in Huawei's handshake is unverified, so we
-     * never persist or log it (see `docs/DECISIONS.md`).
+     * `name=`/`bt_name=`, `pin=`); Huawei Health links (`*.huawei.com`, e.g.
+     * `urldre.cloud.huawei.com`) carry the same query keys plus `mac`/`sn` metadata. Band codes
+     * (`t=71`) put a 6-digit PIN in `r`, but watch links (`t=97`, e.g. Watch GT 5 Pro) put an
+     * opaque cloud pairing token there — that token is not a BLE PIN, so only a 4-6 digit
+     * all-numeric value is kept in [pin] and anything else is dropped. The query form without `t`
+     * still works as long as both name and a usable PIN are present; [deviceType] is then null.
+     *
+     * There is no advertised MAC in the payload we match on: the target is found by advertised-name
+     * match. [pin]'s role in Huawei's handshake is unverified, so we never persist or log it (see
+     * `docs/DECISIONS.md`).
      */
-    data class Huawei(val deviceType: Int, val btName: String, val pin: String? = null) : QrPairingHint
+    data class Huawei(val deviceType: Int?, val btName: String, val pin: String? = null) : QrPairingHint
 
     /**
      * Garmin. The watch prints a `connect.garmin.com/mobile-link/gcm/pair-device` App Link.

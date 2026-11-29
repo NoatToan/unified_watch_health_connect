@@ -35,16 +35,23 @@ object QrPairingParser {
 
     /**
      * For a QR that [parse] could not turn into a hint: tells the UI which brand it still looks
-     * like (e.g. a Garmin link with neither `deviceId` nor `productNumber`), so it can say
-     * "<Brand> QR detected — choose your watch from the list" instead of a generic error.
+     * like (e.g. a Garmin link with neither `deviceId` nor `productNumber`, or a Huawei Health
+     * link without a usable name/PIN), so it can say "<Brand> QR detected — choose your watch
+     * from the list" instead of a generic error.
      */
     fun isLikelyVendorQr(raw: String): VendorQrBrand? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
+        // Host signals (Zepp already defers to a Huawei host itself) are stronger than the
+        // generic query keys (`n`/`name`/`bt_name`/`r`/`pin`/`mac`/`sn`) Huawei's own heuristic
+        // also recognises — a Garmin link that happens to carry a `name=`/`sn=` key must still be
+        // reported as Garmin, not Huawei. So every vendor's host test runs first, and only then
+        // does the Huawei key heuristic get a turn.
         return when {
             ZeppParser.looksLikeThisVendor(trimmed) -> VendorQrBrand.ZEPP
-            HuaweiParser.looksLikeThisVendor(trimmed) -> VendorQrBrand.HUAWEI
+            HuaweiParser.looksLikeThisVendorHost(trimmed) -> VendorQrBrand.HUAWEI
             GarminParser.looksLikeThisVendor(trimmed) -> VendorQrBrand.GARMIN
+            HuaweiParser.looksLikeThisVendorKey(trimmed) -> VendorQrBrand.HUAWEI
             else -> null
         }
     }
@@ -55,6 +62,9 @@ object QrPairingParser {
         private val macHex12 = Regex("^[0-9A-Fa-f]{12}$")
 
         override fun parse(raw: String): QrPairingHint.Zepp? {
+            // A Huawei Health URL can also carry a `mac` value; the host decides that one so the
+            // Huawei parser (checked next) gets it instead of producing a wrong Zepp hint.
+            if (isHuaweiHost(raw)) return null
             val params = parseQuery(raw)
             val macRaw = params["macaddress"] ?: params["mac"] ?: return null
             if (!macHex12.matches(macRaw)) return null
@@ -66,6 +76,9 @@ object QrPairingParser {
         }
 
         override fun looksLikeThisVendor(raw: String): Boolean {
+            // A Huawei host is a stronger signal than a `mac` key it happens to share; bare query
+            // strings keep the original Zepp-first precedence.
+            if (isHuaweiHost(raw)) return false
             // Lenient on purpose: a macAddress/mac key with a malformed value is still "shaped
             // like" a Zepp code, just not a usable one.
             return parseQuery(raw).let { it["macaddress"] ?: it["mac"] } != null
@@ -75,18 +88,54 @@ object QrPairingParser {
     // --- Huawei / Honor ------------------------------------------------------------------------
 
     private object HuaweiParser : SubParser {
+        /** A real watch-displayed PIN is 4-6 digits; `t=97` watch links put a long cloud token in `r`. */
+        private val pinDigits = Regex("^\\d{4,6}$")
+
         override fun parse(raw: String): QrPairingHint.Huawei? {
             val params = parseQuery(raw)
-            val type = params["t"]?.toIntOrNull() ?: return null
-            val name = (params["n"] ?: params["bt_name"])?.takeIf { it.isNotBlank() } ?: return null
-            val pin = (params["r"] ?: params["pin"])?.takeIf { it.isNotBlank() }
+            // `t` is present on watch-printed codes but absent from some Huawei Health links. If
+            // the key is there but not a number, still reject rather than guessing the watch type.
+            val type = if (params.containsKey("t")) params["t"]?.toIntOrNull() ?: return null else null
+            val name = params.firstNonBlank("n", "name", "bt_name") ?: return null
+            // Only a PIN-shaped `r`/`pin` is kept: the long cloud token some watches encode there
+            // is not a BLE PIN and must not be surfaced (or logged) as one.
+            val pin = params.firstNonBlank("r", "pin")?.takeIf(pinDigits::matches)
+            // Without a type the name+PIN pair is what makes the payload distinctive; a lone name
+            // stays unrecognised (matching the watch-printed form's requirement).
+            if (type == null && pin == null) return null
             return QrPairingHint.Huawei(type, name, pin)
         }
 
-        override fun looksLikeThisVendor(raw: String): Boolean {
-            // A bare "t=<n>" key is distinctive enough on its own (no other vendor uses it);
-            // the name may still be missing/blank in an otherwise Huawei-shaped code.
-            return parseQuery(raw)["t"]?.toIntOrNull() != null
+        override fun looksLikeThisVendor(raw: String): Boolean = looksLikeThisVendorHost(raw) || looksLikeThisVendorKey(raw)
+
+        /**
+         * A Huawei/Honor health-link host is clearly Huawei even when the query carries no usable
+         * name/PIN (the caller then offers "choose from the list"). Split out from
+         * [looksLikeThisVendor] so [isLikelyVendorQr] can run every vendor's host test before
+         * falling back to [looksLikeThisVendorKey]'s generic query keys.
+         */
+        fun looksLikeThisVendorHost(raw: String): Boolean = isHuaweiHost(raw)
+
+        /**
+         * True when [raw] carries a Huawei-shaped query key, independent of host. A bare "t=<n>"
+         * key is distinctive enough on its own (no other vendor uses it); the other keys cover
+         * Huawei Health links that omit `t` but still name the watch or carry a PIN/MAC/serial —
+         * but those same generic names (`name`, `sn`, …) can also appear on another vendor's own
+         * link, so [isLikelyVendorQr] only consults this after every vendor's host test has had a
+         * turn. A bare `mac` is still claimed by Zepp first, by design.
+         */
+        fun looksLikeThisVendorKey(raw: String): Boolean {
+            val params = parseQuery(raw)
+            return params["t"]?.toIntOrNull() != null ||
+                params.firstNonBlank("n", "name", "bt_name", "r", "pin", "mac", "sn") != null
+        }
+
+        private fun Map<String, String>.firstNonBlank(vararg keys: String): String? {
+            for (key in keys) {
+                val value = this[key]?.takeIf { it.isNotBlank() }
+                if (value != null) return value
+            }
+            return null
         }
     }
 
@@ -138,6 +187,24 @@ object QrPairingParser {
     }
 
     private fun decode(value: String): String = runCatching { URLDecoder.decode(value, "UTF-8") }.getOrDefault(value)
+}
+
+/** A Huawei Health / Huawei pairing link host or one of its subdomains (`healthapp.huawei.com`). */
+private const val HUAWEI_HOST = "huawei.com"
+
+/** True for a URL (or a scheme-less `host/path?…`) whose host is `huawei.com` or a subdomain. */
+private fun isHuaweiHost(raw: String): Boolean {
+    val host = hostOf(raw) ?: return false
+    return host == HUAWEI_HOST || host.endsWith(".$HUAWEI_HOST")
+}
+
+private fun hostOf(raw: String): String? {
+    val trimmed = raw.trim()
+    runCatching { URI(trimmed) }.getOrNull()?.host?.takeIf { it.isNotBlank() }?.let { return it.lowercase() }
+    // URI parses a scheme-less "healthapp.huawei.com/path?query" as a relative path, so read the
+    // leading authority by hand. Query strings contain '=' and are not hosts.
+    val authority = trimmed.substringBefore('/').substringBefore('?')
+    return authority.lowercase().takeIf { '.' in it && '=' !in it }
 }
 
 /** Shared MAC-address parsing/formatting, used by [QrPairingParser] and the manual-entry dialog. */

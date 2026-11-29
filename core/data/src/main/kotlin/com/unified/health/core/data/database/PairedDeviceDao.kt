@@ -13,6 +13,13 @@ interface PairedDeviceDao {
     @Query("SELECT * FROM paired_devices WHERE id = :id")
     suspend fun getById(id: String): PairedDeviceEntity?
 
+    /**
+     * Fallback lookup for callers that only know the Bluetooth address (or hold a stale row id):
+     * `unpair`/`disconnect` must still find the row instead of silently doing nothing.
+     */
+    @Query("SELECT * FROM paired_devices WHERE macAddress = :macAddress COLLATE NOCASE LIMIT 1")
+    suspend fun getByMacAddress(macAddress: String): PairedDeviceEntity?
+
     @Upsert
     suspend fun upsert(entity: PairedDeviceEntity)
 

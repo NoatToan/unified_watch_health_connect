@@ -71,6 +71,51 @@ class QrPairingParserTest {
         assertNull(QrPairingParser.parse("t=notanumber&n=HUAWEI Band 8"))
     }
 
+    @Test
+    fun `Huawei accepts any numeric type, not only 71`() {
+        val hint = QrPairingParser.parse("t=99&n=HUAWEI WATCH GT 5&r=482913")
+        assertEquals(QrPairingHint.Huawei(99, "HUAWEI WATCH GT 5", "482913"), hint)
+    }
+
+    @Test
+    fun `Huawei name and pin are accepted without a type`() {
+        val hint = QrPairingParser.parse("n=HUAWEI WATCH GT 5&r=482913")
+        assertEquals(QrPairingHint.Huawei(null, "HUAWEI WATCH GT 5", "482913"), hint)
+    }
+
+    @Test
+    fun `Huawei name alias and Huawei Health URL with mac and sn are accepted`() {
+        val hint = QrPairingParser.parse(
+            "https://healthapp.huawei.com/health/pair?name=HUAWEI%20WATCH%20GT%205&pin=482913&mac=AABBCCDDEEFF&sn=SN123456",
+        )
+        assertEquals(QrPairingHint.Huawei(null, "HUAWEI WATCH GT 5", "482913"), hint)
+    }
+
+    @Test
+    fun `Huawei URL with only a name is not a hint`() {
+        assertNull(QrPairingParser.parse("https://healthapp.huawei.com/health/pair?name=HUAWEI%20WATCH%20GT%205"))
+    }
+
+    @Test
+    fun `Huawei watch link keeps the name but drops the long cloud token in r`() {
+        // Shape of a Watch GT 5 Pro QR: `r` is an opaque ~155-digit cloud pairing token, not a PIN.
+        // Synthetic value only — the real token must never be committed or logged.
+        val cloudToken = "9".repeat(155)
+        val hint = QrPairingParser.parse(
+            "https://urldre.cloud.huawei.com/AbCdEf?a=c&t=97&n=HUAWEI%20WATCH%20GT%205%20Pro-EA1&r=$cloudToken",
+        )
+        assertEquals(QrPairingHint.Huawei(97, "HUAWEI WATCH GT 5 Pro-EA1", null), hint)
+    }
+
+    @Test
+    fun `Huawei only a 4-6 digit r is treated as the watch PIN`() {
+        assertEquals(QrPairingHint.Huawei(71, "Watch", "1234"), QrPairingParser.parse("t=71&n=Watch&r=1234"))
+        assertEquals(QrPairingHint.Huawei(71, "Watch", "123456"), QrPairingParser.parse("t=71&n=Watch&r=123456"))
+        assertEquals(QrPairingHint.Huawei(71, "Watch", null), QrPairingParser.parse("t=71&n=Watch&r=123"))
+        assertEquals(QrPairingHint.Huawei(71, "Watch", null), QrPairingParser.parse("t=71&n=Watch&r=1234567"))
+        assertEquals(QrPairingHint.Huawei(71, "Watch", null), QrPairingParser.parse("t=71&n=Watch&r=ABC123"))
+    }
+
     // --- Garmin ------------------------------------------------------------------------------------
 
     @Test
@@ -150,11 +195,48 @@ class QrPairingParserTest {
     }
 
     @Test
+    fun `likely Huawei for a Huawei Health URL without pairing fields`() {
+        assertEquals(
+            VendorQrBrand.HUAWEI,
+            QrPairingParser.isLikelyVendorQr("https://healthapp.huawei.com/health/pair?name=HUAWEI%20WATCH%20GT%205"),
+        )
+    }
+
+    @Test
+    fun `likely Huawei for a Huawei URL with only mac and sn`() {
+        val raw = "https://consumer.huawei.com/health/pair?mac=AABBCCDDEEFF&sn=SN123456"
+        assertNull(QrPairingParser.parse(raw))
+        assertEquals(VendorQrBrand.HUAWEI, QrPairingParser.isLikelyVendorQr(raw))
+    }
+
+    @Test
+    fun `likely Huawei for a bare serial-number key`() {
+        assertEquals(VendorQrBrand.HUAWEI, QrPairingParser.isLikelyVendorQr("sn=SN123456"))
+    }
+
+    @Test
+    fun `Huawei health host does not cross-match the Zepp parser`() {
+        val raw = "https://healthapp.huawei.com/health/pair?macAddress=AABBCCDDEEFF"
+        assertNull(QrPairingParser.parse(raw))
+        assertEquals(VendorQrBrand.HUAWEI, QrPairingParser.isLikelyVendorQr(raw))
+    }
+
+    @Test
     fun `likely Garmin when host matches but no usable field`() {
         assertEquals(
             VendorQrBrand.GARMIN,
             QrPairingParser.isLikelyVendorQr("https://connect.garmin.com/mobile-link/gcm/pair-device?applicationKey=only-this"),
         )
+    }
+
+    @Test
+    fun `likely Garmin even when the query also carries a Huawei-shaped key`() {
+        // No deviceId/productNumber, so parse() still fails, but `name=` is also one of Huawei's
+        // own key-heuristic aliases. The Garmin host is the stronger, more specific signal, so it
+        // must win over that shared query key instead of mislabelling this a Huawei QR.
+        val raw = "https://connect.garmin.com/mobile-link/gcm/pair-device?name=My%20Watch"
+        assertNull(QrPairingParser.parse(raw))
+        assertEquals(VendorQrBrand.GARMIN, QrPairingParser.isLikelyVendorQr(raw))
     }
 
     @Test

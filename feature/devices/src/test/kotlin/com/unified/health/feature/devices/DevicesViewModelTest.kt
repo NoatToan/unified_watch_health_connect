@@ -40,7 +40,8 @@ class DevicesViewModelTest {
         /** When set, [scan] fails immediately, like the real scanner with Bluetooth off. */
         var scanFailure: Throwable? = null
         val paired = mutableListOf<DiscoveredDevice>()
-        override val pairedDevices: Flow<List<WearableDevice>> = MutableStateFlow(emptyList())
+        val pairedDevicesFlow = MutableStateFlow<List<WearableDevice>>(emptyList())
+        override val pairedDevices: Flow<List<WearableDevice>> = pairedDevicesFlow
         override val connectionState: Flow<ConnectionState> = MutableStateFlow(ConnectionState.Disconnected)
         override val syncState: Flow<SyncState> = MutableStateFlow(SyncState.Idle)
         override fun scan(): Flow<List<DiscoveredDevice>> =
@@ -49,9 +50,19 @@ class DevicesViewModelTest {
             paired += device
             return Result.success(WearableDevice(device.macAddress, device.name, device.macAddress, device.vendor))
         }
-        override suspend fun connect(deviceId: String): Result<Unit> = Result.success(Unit)
+
+        var connectResult: Result<Unit> = Result.success(Unit)
+
+        /** When set, [connect] throws instead of returning a failure (an unexpected driver crash). */
+        var connectError: Throwable? = null
+        val unpaired = mutableListOf<String>()
+
+        override suspend fun connect(deviceId: String): Result<Unit> = connectError?.let { throw it } ?: connectResult
         override suspend fun disconnect(deviceId: String) = Unit
-        override suspend fun unpair(deviceId: String) = Unit
+        override suspend fun unpair(deviceId: String) {
+            unpaired += deviceId
+            pairedDevicesFlow.value = pairedDevicesFlow.value.filterNot { it.id == deviceId }
+        }
         override suspend fun syncNow(deviceId: String): Result<Unit> = Result.success(Unit)
         override suspend fun setCredential(deviceId: String, key: String, value: String): Result<Unit> = Result.success(Unit)
         override suspend fun generateCredential(deviceId: String, key: String): Result<String> = Result.success("")
@@ -88,6 +99,12 @@ class DevicesViewModelTest {
         vendor = WearableVendor.GARMIN,
         vendorIdentifiers = productNumber?.let { mapOf(VendorIdentifierKeys.GARMIN_PRODUCT_NUMBER to it) } ?: emptyMap(),
     )
+
+    private fun wearable(
+        id: String = "AA:BB:CC:DD:EE:FF",
+        name: String = "Watch",
+        state: ConnectionState = ConnectionState.Disconnected,
+    ) = WearableDevice(id, name, id, WearableVendor.HUAWEI, connectionState = state)
 
     @Test
     fun `Zepp QR hint finds the watch by exact MAC and pairs it`() = runTest(dispatcher) {
@@ -302,5 +319,126 @@ class DevicesViewModelTest {
         assertTrue(vm.uiState.value.userMessage.orEmpty().contains("Bluetooth is off"))
         assertEquals(QrFindStatus.TIMED_OUT, vm.uiState.value.qrFind?.status)
         assertTrue(repository.paired.isEmpty())
+    }
+
+    @Test
+    fun `Huawei QR variant suffix is ignored when the advertisement omits it`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFlow.value = listOf(huawei("HUAWEI WATCH GT 5 Pro"))
+
+        // Real Watch GT 5 Pro QR: t=97 names the variant, r is a long cloud token (not a PIN).
+        vm.onQrCodeScanned("t=97&n=HUAWEI WATCH GT 5 Pro-EA1&r=12345678901234567890")
+
+        assertEquals(listOf("11:22:33:44:55:66"), repository.paired.map { it.macAddress })
+        assertNull(vm.uiState.value.qrFind)
+    }
+
+    @Test
+    fun `Huawei QR name still matches when the advertisement carries the variant suffix`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFlow.value = listOf(huawei("HUAWEI WATCH GT 5 Pro-EA1"))
+
+        vm.onQrCodeScanned("t=97&n=HUAWEI WATCH GT 5 Pro&r=12345678901234567890")
+
+        assertEquals(listOf("11:22:33:44:55:66"), repository.paired.map { it.macAddress })
+    }
+
+    @Test
+    fun `Huawei QR with a variant suffix picks the matching advertisement when two variants are nearby`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFlow.value = listOf(
+            huawei("HUAWEI WATCH GT 5 Pro-EA1", "24:5F:9F:64:2E:A1"),
+            huawei("HUAWEI WATCH GT 5 Pro-B07", "11:22:33:44:55:66"),
+        )
+
+        vm.onQrCodeScanned("t=97&n=HUAWEI WATCH GT 5 Pro-EA1&r=12345678901234567890")
+
+        assertEquals(listOf("24:5F:9F:64:2E:A1"), repository.paired.map { it.macAddress })
+    }
+
+    @Test
+    fun `a blank-named Huawei candidate never matches`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFlow.value = listOf(huawei(""))
+
+        vm.onQrCodeScanned("t=97&n=HUAWEI WATCH GT 5 Pro-EA1&r=12345678901234567890")
+        advanceTimeBy(30_001L)
+        runCurrent()
+
+        assertTrue(repository.paired.isEmpty())
+        assertEquals(QrFindStatus.TIMED_OUT, vm.uiState.value.qrFind?.status)
+    }
+
+    @Test
+    fun `Huawei QR with a suffix breaks a tie between two suffix-less advertisements by MAC`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.scanFlow.value = listOf(
+            huawei("HUAWEI WATCH GT 5 Pro", "11:22:33:44:55:66"),
+            huawei("HUAWEI WATCH GT 5 Pro", "24:5F:9F:64:2E:A1"),
+        )
+
+        vm.onQrCodeScanned("t=97&n=HUAWEI WATCH GT 5 Pro-EA1&r=12345678901234567890")
+
+        assertEquals(listOf("24:5F:9F:64:2E:A1"), repository.paired.map { it.macAddress })
+    }
+
+    @Test
+    fun `a failed connect surfaces the driver message`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        val message = "This watch uses Huawei HiChain3. Use Huawei Health + Health Connect for now."
+        repository.connectResult = Result.failure(IllegalStateException(message))
+
+        vm.connect(wearable())
+
+        assertEquals(message, vm.uiState.value.userMessage)
+    }
+
+    @Test
+    fun `a connect that throws surfaces the message instead of crashing the screen`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        repository.connectError = IllegalStateException("Watch rejected the PIN")
+
+        vm.connect(wearable())
+
+        assertEquals("Watch rejected the PIN", vm.uiState.value.userMessage)
+    }
+
+    @Test
+    fun `unpair removes a device stuck in Connecting and does not reconnect it`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        val connecting = wearable(name = "Watch GT 5", state = ConnectionState.Connecting)
+        repository.pairedDevicesFlow.value = listOf(connecting)
+
+        vm.unpair(connecting)
+
+        assertEquals(listOf(connecting.id), repository.unpaired)
+        assertTrue(vm.uiState.value.pairedDevices.isEmpty())
+        assertEquals("Watch GT 5 removed", vm.uiState.value.userMessage)
+    }
+
+    @Test
+    fun `unpair after a failed connect still removes the device`() = runTest(dispatcher) {
+        val vm = viewModel()
+        backgroundScope.launch { vm.uiState.collect {} }
+        val failed = wearable(name = "Watch GT 5", state = ConnectionState.Error("PIN required"))
+        repository.pairedDevicesFlow.value = listOf(failed)
+        repository.connectResult = Result.failure(IllegalStateException("PIN required"))
+
+        vm.connect(failed)
+        assertEquals("PIN required", vm.uiState.value.userMessage)
+
+        vm.unpair(failed)
+
+        assertEquals(listOf(failed.id), repository.unpaired)
+        assertTrue(vm.uiState.value.pairedDevices.isEmpty())
+        assertEquals("Watch GT 5 removed", vm.uiState.value.userMessage)
     }
 }
