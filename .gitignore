@@ -35,6 +35,10 @@ Thumbs.db
 docs/apks/
 docs/re-analysis/
 
+# Project-local temp files (logs, captures, drafts) instead of /tmp, which macOS wipes at boot.
+# Never put the secret-protocol key or sealed plaintext here: this dir is not hook-guarded.
+/tmp/
+
 # Sealed secret-protocol bundle and owner key material are local only; never push.
 secret-protocol/impl/sealed/
 

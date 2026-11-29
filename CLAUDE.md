@@ -19,11 +19,15 @@ are in Vietnamese; code, comments and commit messages are in English.
   `docs/DECISIONS.md` and the rest of `docs/`, plus raw RE dumps in `../rea-output/<brand>/`. Neither this
   session nor the Sonnet agents read `docs/` directly; they work from DeepSeek's distilled result, which
   the coding brief carries. Run it inside the repo with `--permission-mode bypassPermissions < /dev/null`,
-  log to the scratchpad, and review `git diff` whenever it edits a doc. `claude-deepseek` is a script on
+  log to `tmp/`, and review `git diff` whenever it edits a doc. `claude-deepseek` is a script on
   PATH (`~/bin`), so it also works from non-interactive shells. Do not use `claude-personal` for DeepSeek.
   A session started through `claude-deepseek` (config dir `~/.claude-deepseek`) *is* the DeepSeek worker:
   it reads `docs/` and the dumps directly, never calls `claude-deepseek` itself, and keeps its scratch
-  files outside the repo.
+  files in `tmp/`.
+- **Temp files live in `tmp/` at the repo root** (gitignored), not `/tmp` or a session scratchpad:
+  macOS wipes `/tmp` at boot, so anything kept only there is gone after the next restart. Logs,
+  captures, decoded payloads and drafts waiting on DeepSeek go here. Never put the secret-protocol
+  key or sealed plaintext in `tmp/`; it is not hook-guarded (see below).
 - After an agent finishes, review its diff and re-run the checks below before reporting done.
 - Decide autonomously and log each decision in `docs/DECISIONS.md` (`D-<area><nn>`, date,
   **Chốt** = settled / **Tạm** = provisional, then the reasoning); draft the entry here and have
@@ -46,9 +50,10 @@ are in Vietnamese; code, comments and commit messages are in English.
   machine env has `UHA_SECRET_PROTOCOL_READ=1`; the `PreToolUse` hook enforces this. The
   plaintext stub and `impl/build.gradle.kts` are public scaffolding (no secrets) and may be read
   and edited normally; never add real protocol source to `impl/src` in plaintext.
-- Builds with the sealed core need `UHA_SECRET_PROTOCOL_KEY` in the env (never commit it). With
-  no key/bundle the impl module compiles the stub only and drivers keep their current
-  unsupported-auth behaviour.
+- Builds with the sealed core need `UHA_SECRET_PROTOCOL_KEY` in the env (never commit it). Keep
+  the key in a persistent store outside the repo (the OS keychain), never only in `/tmp`: losing it
+  makes the bundle undecryptable. With no key/bundle the impl module compiles the stub only and
+  drivers keep their current unsupported-auth behaviour.
 - Owner workflow: `scripts/secret-protocol-work.sh` (decrypt to
   `~/.unified-health-secret-protocol`), edit, `scripts/secret-protocol-seal.sh` (re-encrypt).
   Only `:app` depends on `:secret-protocol:impl`; drivers depend on `:secret-protocol:api`.
